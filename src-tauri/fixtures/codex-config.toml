@@ -1,0 +1,16 @@
+# Shape from https://learn.chatgpt.com/docs/config-file/config-sample.md
+# and https://learn.chatgpt.com/docs/config-file/config-reference (mcp_servers.*).
+model = "gpt-5.1-codex"
+
+[mcp_servers.docs]
+enabled = true
+command = "docs-server"
+args = ["--port", "4000"]
+env = { API_KEY = "value" }
+cwd = "/tmp/docs-server"
+
+[mcp_servers.github]
+url = "https://github-mcp.example.com/mcp"
+bearer_token_env_var = "GITHUB_TOKEN"
+http_headers = { "X-Example" = "value" }
+env_http_headers = { "X-Auth" = "AUTH_ENV" }

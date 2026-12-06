@@ -1,0 +1,9 @@
+{
+  "name": "context7",
+  "command": "npx",
+  "args": ["-y", "@upstash/context7-mcp"],
+  "env": {},
+  "auth_type": "oauth",
+  "install": "npx -y @upstash/context7-mcp --help",
+  "auth_hint": "Open the agent MCP panel and complete Context7 sign-in."
+}
