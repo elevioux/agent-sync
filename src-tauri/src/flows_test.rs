@@ -10,7 +10,11 @@ use std::path::Path;
 fn write_skill_fixture(parent: &Path, name: &str) {
     let skill = parent.join(name);
     fs::create_dir_all(&skill).unwrap();
-    fs::write(skill.join("SKILL.md"), format!("# {name}\n")).unwrap();
+    fs::write(
+        skill.join("SKILL.md"),
+        format!("---\nname: {name}\ndescription: Fixture skill.\n---\n\n# {name}\n"),
+    )
+    .unwrap();
 }
 
 #[test]

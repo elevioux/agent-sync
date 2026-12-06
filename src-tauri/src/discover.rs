@@ -46,7 +46,7 @@ pub fn list_external(kind: &AgentKind, runtime: &Runtime) -> AppResult<Vec<Exter
     Ok(out)
 }
 
-/// Skills and MCP present in the project folder for this agent. Read with the host filesystem.
+/// Unmanaged skills and MCP present in the project folder for this agent.
 pub fn list_project_installed(kind: &AgentKind, project: &Path) -> AppResult<Vec<ExternalAsset>> {
     let runtime = Runtime::Native;
     let adapter = adapter_for(kind);
@@ -55,9 +55,9 @@ pub fn list_project_installed(kind: &AgentKind, project: &Path) -> AppResult<Vec
         adapter.as_ref(),
         &runtime,
         Some(project),
-        true,
+        false,
     )?);
-    out.extend(scan_mcp(adapter.as_ref(), &runtime, Some(project), true)?);
+    out.extend(scan_mcp(adapter.as_ref(), &runtime, Some(project), false)?);
     for item in &mut out {
         item.detail = None;
     }
@@ -430,19 +430,21 @@ url = "https://example.com/synced"
     }
 
     #[test]
-    fn list_project_installed_includes_skill_and_mcp() {
+    fn list_project_installed_lists_only_unmanaged() {
         let tmp = tempfile::tempdir().unwrap();
         let project = tmp.path().join("www");
-        let skills = project.join(".codex").join("skills").join("b2b");
-        fs::create_dir_all(&skills).unwrap();
+        let skills = project.join(".codex").join("skills");
+        fs::create_dir_all(skills.join("b2b")).unwrap();
+        fs::write(skills.join("b2b").join("SKILL.md"), "# b2b\n").unwrap();
+        fs::create_dir_all(skills.join("synced")).unwrap();
         fs::write(
-            skills.join("SKILL.md"),
-            "---\nagentSync: true\n---\n\n# b2b\n",
+            skills.join("synced").join("SKILL.md"),
+            "---\nagentSync: true\n---\n\n# s\n",
         )
         .unwrap();
         fs::write(
             project.join(".codex").join("config.toml"),
-            "# agent-sync: managed\n[mcp_servers.b2b_mysql_mcp_server]\nurl = \"https://example.com/mcp\"\n",
+            "# agent-sync: managed\n[mcp_servers.managed_mcp]\nurl = \"https://example.com/managed\"\n\n[mcp_servers.b2b_mysql_mcp_server]\nurl = \"https://example.com/mcp\"\n",
         )
         .unwrap();
 
@@ -450,6 +452,8 @@ url = "https://example.com/synced"
         let names: Vec<_> = items.iter().map(|item| item.name.as_str()).collect();
         assert!(names.contains(&"b2b"));
         assert!(names.contains(&"b2b_mysql_mcp_server"));
+        assert!(!names.contains(&"synced"));
+        assert!(!names.contains(&"managed_mcp"));
     }
 
     #[test]

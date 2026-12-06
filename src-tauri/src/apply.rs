@@ -517,18 +517,28 @@ fn upsert_mcp_entry(path: &Path, runtime: &Runtime, manifest: &McpManifest) -> A
     runtime::write_text_file(path, &pretty, runtime)
 }
 
-pub fn agent_mcp_key_blocked(kind: &AgentKind, runtime: &Runtime, name: &str) -> AppResult<()> {
+pub fn mcp_key_blocked(
+    kind: &AgentKind,
+    runtime: &Runtime,
+    project: Option<&Path>,
+    name: &str,
+) -> AppResult<()> {
     let adapter = adapter_for(kind);
-    let path = adapter.mcp_config_path(runtime, None)?;
+    let path = adapter.mcp_config_path(runtime, project)?;
     match adapter.mcp_format() {
         McpConfigFormat::JsonMcpServers => json_mcp_key_blocked(&path, runtime, name),
         McpConfigFormat::CodexToml => crate::codex_mcp::key_blocked(&path, runtime, name),
     }
 }
 
-pub fn drop_managed_agent_mcp(kind: &AgentKind, runtime: &Runtime, name: &str) -> AppResult<()> {
+pub fn drop_managed_mcp(
+    kind: &AgentKind,
+    runtime: &Runtime,
+    project: Option<&Path>,
+    name: &str,
+) -> AppResult<()> {
     let adapter = adapter_for(kind);
-    let path = adapter.mcp_config_path(runtime, None)?;
+    let path = adapter.mcp_config_path(runtime, project)?;
     match adapter.mcp_format() {
         McpConfigFormat::JsonMcpServers => drop_managed_json_mcp(&path, runtime, name),
         McpConfigFormat::CodexToml => crate::codex_mcp::drop_managed(&path, runtime, name),
@@ -1216,5 +1226,35 @@ mod tests {
                 "rule:c".to_string()
             ]
         );
+    }
+
+    #[test]
+    fn project_mcp_rename_helpers_respect_markers() {
+        let project = tempfile::tempdir().unwrap();
+        let cfg = project.path().join(".mcp.json");
+        fs::write(
+            &cfg,
+            r#"{"mcpServers":{"old":{"command":"echo","_agentSync":true},"mine":{"command":"x"}}}"#,
+        )
+        .unwrap();
+
+        assert!(mcp_key_blocked(
+            &AgentKind::Claude,
+            &Runtime::Native,
+            Some(project.path()),
+            "mine"
+        )
+        .is_err());
+
+        drop_managed_mcp(
+            &AgentKind::Claude,
+            &Runtime::Native,
+            Some(project.path()),
+            "old",
+        )
+        .unwrap();
+        let value: Value = serde_json::from_str(&fs::read_to_string(&cfg).unwrap()).unwrap();
+        assert!(value["mcpServers"].get("old").is_none());
+        assert!(value["mcpServers"].get("mine").is_some());
     }
 }

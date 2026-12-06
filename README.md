@@ -1,6 +1,6 @@
 # Agent Sync
 
-Desktop app to manage a unified skill / MCP / rule repo and apply assets to Cursor, Claude Code, Codex, and Pi. Assets are written to each agent's global config; project pages list skills and MCP already present in the project folder as read-only. Windows supports WSL runtimes.
+Desktop app to manage a unified skill / MCP / rule repo and apply assets to Cursor, Claude Code, Codex, and Pi. Assets are written to each agent's global config, and skills/MCP can also be enabled per project without touching the global toggles; rules stay agent-global only. Windows supports WSL runtimes.
 
 ## Stack
 
@@ -17,6 +17,8 @@ npm run tauri dev
 ```
 
 Assets live in `~/.agent-sync` (`skills/`, `rules/`, `mcp/`), indexed by `catalog.json`. On first launch the folder is created automatically. App state (added agents and projects, toggles, library switches) lives in the OS app-data directory as `state.json`; it is separate from the library.
+
+Skill import accepts multiple folders at once. Each folder must contain a valid `SKILL.md`: frontmatter with `name` and `description`, a valid lowercase hyphenated name (max 64), and a description up to 1024 characters. Invalid skills are rejected individually and the rest of the batch continues.
 
 If `state.json` cannot be parsed the app refuses to start and leaves the file untouched instead of silently resetting your configuration.
 

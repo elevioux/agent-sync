@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { AppState, AssetInfo, ProjectTarget } from "./types";
+import type { AgentKind, AppState, AssetInfo, ProjectTarget } from "./types";
 import { buildAgentRuntimeOptions } from "./types";
 
 type ApiMock = {
@@ -194,7 +194,45 @@ const apiMock: ApiMock = vi.hoisted(() => {
       return structuredClone(state);
     }),
     removeProject: vi.fn(async () => structuredClone(state)),
-    toggleAsset: vi.fn(async () => structuredClone(state)),
+    toggleAsset: vi.fn(
+      async (req: {
+        scope: "agent" | "project";
+        target_id: string;
+        asset_id: string;
+        enabled: boolean;
+        agent_kind?: AgentKind;
+      }) => {
+        if (req.scope === "agent") {
+          const agent = state.agents.find((item) => item.id === req.target_id);
+          if (agent) {
+            agent.toggles[req.asset_id] = {
+              enabled: req.enabled,
+              status: req.enabled ? "on" : "off",
+              message: null,
+            };
+          }
+        } else if (req.scope === "project" && req.agent_kind) {
+          const project = state.projects.find(
+            (item) => item.id === req.target_id,
+          );
+          if (project) {
+            let binding = project.agents.find(
+              (item) => item.kind === req.agent_kind,
+            );
+            if (!binding) {
+              binding = { kind: req.agent_kind, toggles: {} };
+              project.agents.push(binding);
+            }
+            binding.toggles[req.asset_id] = {
+              enabled: req.enabled,
+              status: req.enabled ? "on" : "off",
+              message: null,
+            };
+          }
+        }
+        return structuredClone(state);
+      },
+    ),
     listExternalAssets: vi.fn(async () => []),
     readMergedRule: vi.fn(async () => ({
       path: "C:\\Users\\lin\\.cursor\\rules\\AGENTS.mdc",
@@ -265,7 +303,7 @@ describe("App user flows (component)", () => {
     expect(screen.getByText("Fixed at ~/.agent-sync")).toBeInTheDocument();
     expect(screen.getByText(/No skills yet/i)).toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: "Import skill" }),
+      screen.getByRole("button", { name: "Import skills" }),
     ).toBeInTheDocument();
   });
 
@@ -275,7 +313,7 @@ describe("App user flows (component)", () => {
     render(<App />);
     await screen.findByRole("heading", { name: "Library" });
 
-    await user.click(screen.getByRole("button", { name: "Import skill" }));
+    await user.click(screen.getByRole("button", { name: "Import skills" }));
 
     await waitFor(() => {
       expect(openMock).toHaveBeenCalled();
@@ -286,6 +324,103 @@ describe("App user flows (component)", () => {
     });
 
     expect(await screen.findByText("hello-skill")).toBeInTheDocument();
+    expect(await screen.findByText(/Imported 1/)).toBeInTheDocument();
+  });
+
+  it("imports multiple skill folders and summarizes the result", async () => {
+    const user = userEvent.setup();
+    openMock.mockResolvedValue(["C:\\skills\\one", "C:\\skills\\two"]);
+    render(<App />);
+    await screen.findByRole("heading", { name: "Library" });
+
+    await user.click(screen.getByRole("button", { name: "Import skills" }));
+
+    await waitFor(() => {
+      expect(apiMock.importSkill).toHaveBeenCalledTimes(2);
+    });
+    expect(apiMock.importSkill).toHaveBeenNthCalledWith(
+      1,
+      "C:\\skills\\one",
+      false,
+    );
+    expect(apiMock.importSkill).toHaveBeenNthCalledWith(
+      2,
+      "C:\\skills\\two",
+      false,
+    );
+    expect(await screen.findByText(/Imported 2/)).toBeInTheDocument();
+  });
+
+  it("asks before replacing a conflicting skill in a batch", async () => {
+    const user = userEvent.setup();
+    openMock.mockResolvedValue("C:\\skills\\one");
+    apiMock.importSkill.mockRejectedValueOnce(
+      "Skill 'one' already exists in the library.",
+    );
+    confirmMock.mockResolvedValueOnce(true);
+    render(<App />);
+    await screen.findByRole("heading", { name: "Library" });
+
+    await user.click(screen.getByRole("button", { name: "Import skills" }));
+
+    await waitFor(() => {
+      expect(apiMock.importSkill).toHaveBeenCalledTimes(2);
+    });
+    expect(apiMock.importSkill).toHaveBeenLastCalledWith(
+      "C:\\skills\\one",
+      true,
+    );
+    expect(await screen.findByText(/Imported 1/)).toBeInTheDocument();
+  });
+
+  it("skips a conflicting skill when replace is declined", async () => {
+    const user = userEvent.setup();
+    openMock.mockResolvedValue(["C:\\skills\\one", "C:\\skills\\two"]);
+    apiMock.importSkill.mockRejectedValueOnce(
+      "Skill 'one' already exists in the library.",
+    );
+    confirmMock.mockResolvedValueOnce(false);
+    render(<App />);
+    await screen.findByRole("heading", { name: "Library" });
+
+    await user.click(screen.getByRole("button", { name: "Import skills" }));
+
+    await waitFor(() => {
+      expect(apiMock.importSkill).toHaveBeenCalledTimes(2);
+    });
+    expect(await screen.findByText(/Skipped 1/)).toBeInTheDocument();
+  });
+
+  it("reports an invalid skill and keeps importing the rest", async () => {
+    const user = userEvent.setup();
+    openMock.mockResolvedValue(["C:\\skills\\bad", "C:\\skills\\good"]);
+    apiMock.importSkill.mockRejectedValueOnce(
+      "SKILL.md not found in C:\\skills\\bad",
+    );
+    render(<App />);
+    await screen.findByRole("heading", { name: "Library" });
+
+    await user.click(screen.getByRole("button", { name: "Import skills" }));
+
+    await waitFor(() => {
+      expect(apiMock.importSkill).toHaveBeenCalledTimes(2);
+    });
+    expect(await screen.findByText(/Failed 1/)).toBeInTheDocument();
+    expect(screen.getByText(/SKILL.md not found/)).toBeInTheDocument();
+  });
+
+  it("does nothing when the skill picker is cancelled", async () => {
+    const user = userEvent.setup();
+    openMock.mockResolvedValue(null);
+    render(<App />);
+    await screen.findByRole("heading", { name: "Library" });
+
+    await user.click(screen.getByRole("button", { name: "Import skills" }));
+
+    await waitFor(() => {
+      expect(openMock).toHaveBeenCalled();
+    });
+    expect(apiMock.importSkill).not.toHaveBeenCalled();
   });
 
   it("Add MCP form saves and lists the MCP", async () => {
@@ -641,6 +776,72 @@ describe("App user flows (component)", () => {
     expect(screen.getByRole("combobox", { name: "Project agent" })).toHaveValue(
       "codex",
     );
+  });
+
+  it("enables a library skill inside a project for the selected agent kind", async () => {
+    apiMock.seedAgents();
+    apiMock.seedAssets([
+      {
+        id: "skill:demo",
+        name: "demo",
+        kind: "skill",
+        relative_path: "skills/demo",
+      },
+    ]);
+    apiMock.seedProjects([
+      { id: "p1", path: "C:/work/one", name: "one", agents: [] },
+    ]);
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByRole("heading", { name: "Library" });
+    await user.click(screen.getByRole("button", { name: "one" }));
+
+    const checkbox = await screen.findByRole("checkbox");
+    expect(checkbox).not.toBeChecked();
+    await user.click(checkbox);
+
+    await waitFor(() => {
+      expect(apiMock.toggleAsset).toHaveBeenCalledWith({
+        scope: "project",
+        target_id: "p1",
+        agent_kind: "cursor",
+        asset_id: "skill:demo",
+        enabled: true,
+      });
+    });
+    expect(screen.getByRole("checkbox")).toBeChecked();
+  });
+
+  it("enables a library MCP inside a project", async () => {
+    apiMock.seedAgents();
+    apiMock.seedAssets([
+      {
+        id: "mcp:demo",
+        name: "demo",
+        kind: "mcp",
+        relative_path: "mcp/demo.json",
+        detail: "npx",
+      },
+    ]);
+    apiMock.seedProjects([
+      { id: "p1", path: "C:/work/one", name: "one", agents: [] },
+    ]);
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByRole("heading", { name: "Library" });
+    await user.click(screen.getByRole("button", { name: "one" }));
+    await user.click(await screen.findByRole("tab", { name: "MCP" }));
+
+    await user.click(await screen.findByRole("checkbox"));
+    await waitFor(() => {
+      expect(apiMock.toggleAsset).toHaveBeenCalledWith({
+        scope: "project",
+        target_id: "p1",
+        agent_kind: "cursor",
+        asset_id: "mcp:demo",
+        enabled: true,
+      });
+    });
   });
 
   it("switching to Codex (WSL) selects a separate agent target", async () => {

@@ -603,3 +603,30 @@ select {
     width: auto;
   }
 }
+
+.import-summary {
+  margin: 12px 0;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+}
+
+.import-summary .detail-head {
+  margin-bottom: 6px;
+}
+
+.import-failures {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  color: var(--danger);
+}
+
+.import-failures li {
+  margin: 2px 0;
+  word-break: break-word;
+}
+
+.import-progress {
+  margin: 8px 0;
+}

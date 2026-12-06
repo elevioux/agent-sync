@@ -42,6 +42,13 @@ describe("IPC arg contract", () => {
         asset_id: "skill:x",
         enabled: true,
       }),
+      ipcArgs.toggleAsset({
+        scope: "project",
+        target_id: "p1",
+        agent_kind: "pi",
+        asset_id: "mcp:demo",
+        enabled: true,
+      }),
       ipcArgs.readMergedRule({
         scope: "agent",
         target_id: "a1",
@@ -70,5 +77,16 @@ describe("IPC arg contract", () => {
     });
     expect(args.req).toHaveProperty("target_id");
     expect(args.req).not.toHaveProperty("targetId");
+  });
+
+  it("passes agent_kind for project toggles", () => {
+    const args = ipcArgs.toggleAsset({
+      scope: "project",
+      target_id: "p1",
+      agent_kind: "pi",
+      asset_id: "mcp:demo",
+      enabled: true,
+    });
+    expect(args.req.agent_kind).toBe("pi");
   });
 });

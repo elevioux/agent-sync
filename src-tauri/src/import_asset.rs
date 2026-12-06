@@ -1,5 +1,6 @@
 use crate::catalog::{self, CatalogEntry};
 use crate::error::{AppError, AppResult};
+use crate::frontmatter;
 use crate::models::{AssetKind, McpManifest};
 use crate::path_util;
 use serde_json::Value;
@@ -22,6 +23,7 @@ pub fn import_skill_to(repo: &Path, source: &Path, replace: bool) -> AppResult<P
     }
 
     let (name, copy_root) = resolve_skill_source(source)?;
+    validate_skill_payload(&copy_root)?;
     let (catalog, _) = catalog::ensure(repo)?;
     if let Some(existing) = catalog
         .assets
@@ -54,6 +56,69 @@ pub fn import_skill_to(repo: &Path, source: &Path, replace: bool) -> AppResult<P
         },
     )?;
     Ok(dest)
+}
+
+/// Strict validation for a skill folder before it enters the library.
+fn validate_skill_payload(skill_root: &Path) -> AppResult<()> {
+    if !skill_root.is_dir() {
+        return Err(AppError::msg(
+            "Standalone markdown is not a skill. Pick a folder containing SKILL.md.",
+        ));
+    }
+    let skill_md = skill_root.join("SKILL.md");
+    if !skill_md.is_file() {
+        return Err(AppError::msg(format!(
+            "SKILL.md not found in {}. A skill must be a folder containing SKILL.md.",
+            skill_root.display()
+        )));
+    }
+    let raw = fs::read_to_string(&skill_md).map_err(|err| {
+        AppError::msg(format!(
+            "Cannot read {} as UTF-8 text: {err}",
+            skill_md.display()
+        ))
+    })?;
+    let meta = frontmatter::skill_frontmatter(&raw).ok_or_else(|| {
+        AppError::msg(format!(
+            "{} must start and end with YAML frontmatter (---).",
+            skill_md.display()
+        ))
+    })?;
+    let name = meta.name.unwrap_or_default();
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(AppError::msg("SKILL.md is missing required field: name"));
+    }
+    if !valid_skill_name(name) {
+        return Err(AppError::msg(format!(
+            "Invalid skill name '{name}': use lowercase letters, numbers, and hyphens (max 64)."
+        )));
+    }
+    let description = meta.description.unwrap_or_default();
+    let description = description.trim();
+    if description.is_empty() {
+        return Err(AppError::msg(
+            "SKILL.md is missing required field: description",
+        ));
+    }
+    if description.chars().count() > 1024 {
+        return Err(AppError::msg(
+            "Skill description must be 1-1024 characters.",
+        ));
+    }
+    Ok(())
+}
+
+fn valid_skill_name(name: &str) -> bool {
+    let length = name.chars().count();
+    if length == 0 || length > 64 {
+        return false;
+    }
+    if name.starts_with('-') || name.ends_with('-') || name.contains("--") {
+        return false;
+    }
+    name.chars()
+        .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-')
 }
 
 fn copy_skill_payload(copy_root: &Path, dest: &Path) -> AppResult<()> {
@@ -555,7 +620,11 @@ mod tests {
 
         let src = staging.path().join("my-skill");
         fs::create_dir_all(&src).unwrap();
-        fs::write(src.join("SKILL.md"), "# My Skill").unwrap();
+        fs::write(
+            src.join("SKILL.md"),
+            "---\nname: my-skill\ndescription: Demo skill.\n---\n\n# My Skill",
+        )
+        .unwrap();
         fs::write(src.join("extra.txt"), "x").unwrap();
 
         let dest = import_skill_to(repo, &src, false).unwrap();
@@ -566,7 +635,11 @@ mod tests {
         let err = import_skill_to(repo, &src, false).unwrap_err();
         assert!(err.to_string().contains("already exists"));
 
-        fs::write(src.join("SKILL.md"), "# Updated").unwrap();
+        fs::write(
+            src.join("SKILL.md"),
+            "---\nname: my-skill\ndescription: Updated.\n---\n\n# Updated",
+        )
+        .unwrap();
         let replaced = import_skill_to(repo, &src, true).unwrap();
         assert_eq!(replaced, dest);
         let body = fs::read_to_string(dest.join("SKILL.md")).unwrap();
@@ -574,18 +647,13 @@ mod tests {
     }
 
     #[test]
-    fn import_markdown_file_creates_named_folder() {
+    fn standalone_markdown_is_rejected() {
         let staging = tempfile::tempdir().unwrap();
         let file = staging.path().join("notes.md");
-        fs::write(&file, "# Notes").unwrap();
+        fs::write(&file, "---\nname: notes\ndescription: Notes.\n---\n").unwrap();
 
-        let dest = import_skill_to(staging.path(), &file, false).unwrap();
-        assert!(dest.join("notes.md").exists());
-        let catalog = catalog::load(staging.path()).unwrap();
-        assert!(catalog
-            .assets
-            .iter()
-            .any(|asset| asset.kind == AssetKind::Skill && asset.name == "notes"));
+        let err = import_skill_to(staging.path(), &file, false).unwrap_err();
+        assert!(err.to_string().contains("Standalone markdown"));
     }
 
     #[test]
@@ -593,7 +661,11 @@ mod tests {
         let staging = tempfile::tempdir().unwrap();
         let src = staging.path().join("create-rule");
         fs::create_dir_all(&src).unwrap();
-        fs::write(src.join("SKILL.md"), "# Create Rule").unwrap();
+        fs::write(
+            src.join("SKILL.md"),
+            "---\nname: create-rule\ndescription: Create a rule.\n---\n\n# Create Rule",
+        )
+        .unwrap();
         fs::write(src.join("helper.txt"), "h").unwrap();
 
         let dest = import_skill_to(staging.path(), &src.join("SKILL.md"), false).unwrap();
@@ -603,6 +675,111 @@ mod tests {
             .assets
             .iter()
             .any(|asset| asset.name == "create-rule"));
+    }
+
+    #[test]
+    fn skill_without_skill_md_is_rejected() {
+        let staging = tempfile::tempdir().unwrap();
+        let src = staging.path().join("empty-skill");
+        fs::create_dir_all(&src).unwrap();
+
+        let err = import_skill_to(staging.path(), &src, false).unwrap_err();
+        assert!(err.to_string().contains("SKILL.md not found"));
+    }
+
+    #[test]
+    fn skill_without_frontmatter_is_rejected() {
+        let staging = tempfile::tempdir().unwrap();
+        let src = staging.path().join("plain");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("SKILL.md"), "# plain\n").unwrap();
+
+        let err = import_skill_to(staging.path(), &src, false).unwrap_err();
+        assert!(err.to_string().contains("YAML frontmatter"));
+    }
+
+    #[test]
+    fn skill_missing_required_fields_is_rejected() {
+        let staging = tempfile::tempdir().unwrap();
+
+        for (folder, body, expected) in [
+            ("no-name", "---\ndescription: Demo.\n---\n", "name"),
+            ("no-desc", "---\nname: no-desc\n---\n", "description"),
+        ] {
+            let src = staging.path().join(folder);
+            fs::create_dir_all(&src).unwrap();
+            fs::write(src.join("SKILL.md"), body).unwrap();
+            let err = import_skill_to(staging.path(), &src, false).unwrap_err();
+            assert!(
+                err.to_string().contains(expected),
+                "expected {expected} in {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn skill_invalid_name_is_rejected() {
+        let staging = tempfile::tempdir().unwrap();
+
+        for (folder, name) in [
+            ("upper", "Bad Name"),
+            ("double", "bad--name"),
+            ("hyphen", "-bad"),
+            ("symbol", "bad_name"),
+        ] {
+            let src = staging.path().join(folder);
+            fs::create_dir_all(&src).unwrap();
+            fs::write(
+                src.join("SKILL.md"),
+                format!("---\nname: {name}\ndescription: Demo.\n---\n"),
+            )
+            .unwrap();
+            let err = import_skill_to(staging.path(), &src, false).unwrap_err();
+            assert!(err.to_string().contains("Invalid skill name"));
+        }
+    }
+
+    #[test]
+    fn skill_block_description_is_accepted() {
+        let staging = tempfile::tempdir().unwrap();
+        let src = staging.path().join("folded");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(
+            src.join("SKILL.md"),
+            "---\nname: folded\ndescription: >\n  line one\n  line two\n---\n",
+        )
+        .unwrap();
+
+        import_skill_to(staging.path(), &src, false).unwrap();
+    }
+
+    #[test]
+    fn skill_description_too_long_is_rejected() {
+        let staging = tempfile::tempdir().unwrap();
+        let src = staging.path().join("long-desc");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(
+            src.join("SKILL.md"),
+            format!(
+                "---\nname: long-desc\ndescription: {}\n---\n",
+                "a".repeat(1025)
+            ),
+        )
+        .unwrap();
+
+        let err = import_skill_to(staging.path(), &src, false).unwrap_err();
+        assert!(err.to_string().contains("1-1024"));
+    }
+
+    #[test]
+    fn skill_with_invalid_utf8_is_rejected() {
+        let staging = tempfile::tempdir().unwrap();
+        let src = staging.path().join("latin1");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("SKILL.md"), [0xff, 0xfe, 0xfd]).unwrap();
+
+        let err = import_skill_to(staging.path(), &src, false).unwrap_err();
+        assert!(err.to_string().contains("UTF-8"));
     }
 
     fn mcp_file(repo: &Path, name: &str) -> PathBuf {

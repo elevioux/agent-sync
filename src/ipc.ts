@@ -43,12 +43,14 @@ export const ipcArgs = {
     target_id: string;
     asset_id: string;
     enabled: boolean;
+    agent_kind?: AgentKind;
   }) => ({
     req: {
       scope: req.scope,
       target_id: req.target_id,
       asset_id: req.asset_id,
       enabled: req.enabled,
+      agent_kind: req.agent_kind ?? null,
     },
   }),
   readMergedRule: (req: { scope: "agent"; target_id: string }) => ({

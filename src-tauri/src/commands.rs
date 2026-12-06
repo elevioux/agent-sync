@@ -6,7 +6,7 @@ use crate::error::{AppError, AppResult};
 use crate::import_asset;
 use crate::models::{
     AgentKind, AgentTarget, AppState, ApplyStatus, AssetInfo, AssetKind, AssetToggle, McpManifest,
-    PlatformInfo, ProjectTarget, RuleFileView, Runtime,
+    PlatformInfo, ProjectAgentBinding, ProjectTarget, RuleFileView, Runtime,
 };
 use crate::runtime;
 use crate::scan;
@@ -158,7 +158,19 @@ pub fn save_mcp(
             let state = store.get()?;
             for agent in &state.agents {
                 if toggle_checked(&agent.toggles, asset_id) {
-                    apply::agent_mcp_key_blocked(&agent.kind, &agent.runtime, &prepared.name)?;
+                    apply::mcp_key_blocked(&agent.kind, &agent.runtime, None, &prepared.name)?;
+                }
+            }
+            for project in &state.projects {
+                for binding in &project.agents {
+                    if toggle_checked(&binding.toggles, asset_id) {
+                        apply::mcp_key_blocked(
+                            &binding.kind,
+                            &Runtime::Native,
+                            Some(Path::new(&project.path)),
+                            &prepared.name,
+                        )?;
+                    }
                 }
             }
         }
@@ -169,18 +181,29 @@ pub fn save_mcp(
             return store.update(|state| {
                 let assets = scan::scan_repo(&repo_path)?;
                 let targets = checked_toggle_targets(state, &asset_id);
-                let drops: Vec<_> = targets
+                let drops: Vec<(AgentKind, Runtime, Option<PathBuf>)> = targets
                     .iter()
-                    .filter_map(|req| {
-                        state
+                    .filter_map(|req| match req.scope.as_str() {
+                        "agent" => state
                             .agents
                             .iter()
                             .find(|agent| agent.id == req.target_id)
-                            .map(|agent| (agent.kind.clone(), agent.runtime.clone()))
+                            .map(|agent| (agent.kind.clone(), agent.runtime.clone(), None)),
+                        "project" => {
+                            let kind = req.agent_kind.clone()?;
+                            state
+                                .projects
+                                .iter()
+                                .find(|project| project.id == req.target_id)
+                                .map(|project| {
+                                    (kind, Runtime::Native, Some(PathBuf::from(&project.path)))
+                                })
+                        }
+                        _ => None,
                     })
                     .collect();
-                for (kind, runtime) in drops {
-                    apply::drop_managed_agent_mcp(&kind, &runtime, &previous)?;
+                for (kind, runtime, project) in drops {
+                    apply::drop_managed_mcp(&kind, &runtime, project.as_deref(), &previous)?;
                 }
                 for mut req in targets {
                     req.enabled = true;
@@ -374,6 +397,9 @@ pub struct ToggleRequest {
     pub target_id: String,
     pub asset_id: String,
     pub enabled: bool,
+    /// Required for project scope; ignored for agents.
+    #[serde(default)]
+    pub agent_kind: Option<AgentKind>,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -399,7 +425,21 @@ fn checked_toggle_targets(state: &AppState, asset_id: &str) -> Vec<ToggleRequest
                 target_id: agent.id.clone(),
                 asset_id: asset_id.to_string(),
                 enabled: false,
+                agent_kind: None,
             });
+        }
+    }
+    for project in &state.projects {
+        for binding in &project.agents {
+            if toggle_checked(&binding.toggles, asset_id) {
+                out.push(ToggleRequest {
+                    scope: "project".into(),
+                    target_id: project.id.clone(),
+                    asset_id: asset_id.to_string(),
+                    enabled: false,
+                    agent_kind: Some(binding.kind.clone()),
+                });
+            }
         }
     }
     out
@@ -537,19 +577,96 @@ fn apply_toggle_request(
         .ok_or_else(|| AppError::msg("Asset not found in ~/.agent-sync"))?
         .clone();
 
-    if req.scope == "project" {
-        return Err(AppError::msg("Projects do not take toggles."));
-    }
-
     if req.enabled && !state.is_library_enabled(&req.asset_id) {
         return Err(AppError::msg(
-            "Asset is disabled in the library; enable it there before using it on an agent.",
+            "Asset is disabled in the library; enable it there before using it on an agent or project.",
         ));
     }
 
-    if req.scope != "agent" {
-        return Err(AppError::msg("Invalid scope"));
+    match req.scope.as_str() {
+        "agent" => apply_agent_toggle(state, repo_path, assets, &asset, req),
+        "project" => apply_project_toggle(state, repo_path, &asset, req),
+        _ => Err(AppError::msg("Invalid scope")),
     }
+}
+
+/// Write a project-level skill/MCP copy for one agent kind.
+fn apply_project_toggle(
+    state: &mut AppState,
+    repo_path: &PathBuf,
+    asset: &AssetInfo,
+    req: &ToggleRequest,
+) -> AppResult<()> {
+    if asset.kind == AssetKind::Rule {
+        return Err(AppError::msg("Rules only apply to agents, not projects."));
+    }
+    let kind = req
+        .agent_kind
+        .clone()
+        .ok_or_else(|| AppError::msg("agent_kind required for project scope"))?;
+    let project_path = state
+        .projects
+        .iter()
+        .find(|project| project.id == req.target_id)
+        .map(|project| PathBuf::from(&project.path))
+        .ok_or_else(|| AppError::msg("Project not found"))?;
+
+    let result = if !project_path.is_dir() {
+        AssetToggle {
+            enabled: req.enabled,
+            status: ApplyStatus::Error,
+            message: Some(format!(
+                "Project folder not found: {}",
+                project_path.display()
+            )),
+        }
+    } else {
+        apply::apply_asset(
+            repo_path,
+            asset,
+            &kind,
+            &Runtime::Native,
+            Some(&project_path),
+            req.enabled,
+        )
+    };
+
+    let project = state
+        .projects
+        .iter_mut()
+        .find(|project| project.id == req.target_id)
+        .ok_or_else(|| AppError::msg("Project not found"))?;
+    let binding = match project
+        .agents
+        .iter_mut()
+        .find(|binding| binding.kind == kind)
+    {
+        Some(binding) => binding,
+        None => {
+            if !req.enabled {
+                return Ok(());
+            }
+            project.agents.push(ProjectAgentBinding {
+                kind,
+                toggles: Default::default(),
+            });
+            project
+                .agents
+                .last_mut()
+                .ok_or_else(|| AppError::msg("Project binding not found"))?
+        }
+    };
+    binding.toggles.insert(req.asset_id.clone(), result);
+    Ok(())
+}
+
+fn apply_agent_toggle(
+    state: &mut AppState,
+    repo_path: &PathBuf,
+    assets: &[AssetInfo],
+    asset: &AssetInfo,
+    req: &ToggleRequest,
+) -> AppResult<()> {
     let agent = state
         .agents
         .iter()
@@ -672,7 +789,7 @@ fn apply_toggle_request(
     }
 
     let result: AssetToggle =
-        apply::apply_asset(repo_path, &asset, &agent_kind, &runtime, None, req.enabled);
+        apply::apply_asset(repo_path, asset, &agent_kind, &runtime, None, req.enabled);
     let agent = state
         .agents
         .iter_mut()
@@ -809,4 +926,239 @@ fn reapply_enabled_rules(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod project_toggle_tests {
+    use super::*;
+    use crate::models::{ProjectAgentBinding, ProjectTarget};
+    use std::collections::HashMap;
+    use std::fs;
+    use std::path::Path;
+
+    fn repo_with_assets() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("skills/demo")).unwrap();
+        fs::write(dir.path().join("skills/demo/SKILL.md"), "# demo\n").unwrap();
+        fs::create_dir_all(dir.path().join("mcp")).unwrap();
+        fs::write(
+            dir.path().join("mcp/demo.json"),
+            r#"{"name":"demo","command":"echo","args":["ok"]}"#,
+        )
+        .unwrap();
+        dir
+    }
+
+    fn skill_asset() -> AssetInfo {
+        AssetInfo {
+            id: "skill:demo".into(),
+            name: "demo".into(),
+            kind: AssetKind::Skill,
+            relative_path: "skills/demo".into(),
+            auth_type: None,
+            detail: None,
+        }
+    }
+
+    fn mcp_asset() -> AssetInfo {
+        AssetInfo {
+            id: "mcp:demo".into(),
+            name: "demo".into(),
+            kind: AssetKind::Mcp,
+            relative_path: "mcp/demo.json".into(),
+            auth_type: None,
+            detail: None,
+        }
+    }
+
+    fn rule_asset() -> AssetInfo {
+        AssetInfo {
+            id: "rule:demo".into(),
+            name: "demo".into(),
+            kind: AssetKind::Rule,
+            relative_path: "rules/demo.md".into(),
+            auth_type: None,
+            detail: None,
+        }
+    }
+
+    fn project_state(path: &Path) -> AppState {
+        AppState {
+            projects: vec![ProjectTarget {
+                id: "p1".into(),
+                path: path.to_string_lossy().to_string(),
+                name: "p1".into(),
+                agents: Vec::new(),
+            }],
+            ..Default::default()
+        }
+    }
+
+    fn toggle(
+        state: &mut AppState,
+        repo: &Path,
+        asset: &AssetInfo,
+        kind: AgentKind,
+        enabled: bool,
+    ) -> AppResult<()> {
+        apply_toggle_request(
+            state,
+            &repo.to_path_buf(),
+            std::slice::from_ref(asset),
+            &ToggleRequest {
+                scope: "project".into(),
+                target_id: "p1".into(),
+                asset_id: asset.id.clone(),
+                enabled,
+                agent_kind: Some(kind),
+            },
+        )
+    }
+
+    #[test]
+    fn project_skill_toggle_copies_and_removes_managed_skill() {
+        let repo = repo_with_assets();
+        let project = tempfile::tempdir().unwrap();
+        let mut state = project_state(project.path());
+        let asset = skill_asset();
+
+        toggle(&mut state, repo.path(), &asset, AgentKind::Cursor, true).unwrap();
+        let skill_dir = project.path().join(".cursor/skills/demo");
+        let raw = fs::read_to_string(skill_dir.join("SKILL.md")).unwrap();
+        assert!(crate::frontmatter::has_agent_sync_marker(&raw));
+        let binding = state.projects[0]
+            .agents
+            .iter()
+            .find(|binding| binding.kind == AgentKind::Cursor)
+            .unwrap();
+        assert!(binding.toggles[&asset.id].enabled);
+
+        toggle(&mut state, repo.path(), &asset, AgentKind::Cursor, false).unwrap();
+        assert!(!skill_dir.exists());
+    }
+
+    #[test]
+    fn project_skill_skips_unmanaged_target() {
+        let repo = repo_with_assets();
+        let project = tempfile::tempdir().unwrap();
+        let mut state = project_state(project.path());
+        let asset = skill_asset();
+        let target = project.path().join(".cursor/skills/demo");
+        fs::create_dir_all(&target).unwrap();
+        fs::write(target.join("SKILL.md"), "# mine\n").unwrap();
+
+        toggle(&mut state, repo.path(), &asset, AgentKind::Cursor, true).unwrap();
+        assert_eq!(
+            fs::read_to_string(target.join("SKILL.md")).unwrap(),
+            "# mine\n"
+        );
+        let binding = state.projects[0]
+            .agents
+            .iter()
+            .find(|binding| binding.kind == AgentKind::Cursor)
+            .unwrap();
+        assert_eq!(binding.toggles[&asset.id].status, ApplyStatus::Skipped);
+
+        toggle(&mut state, repo.path(), &asset, AgentKind::Cursor, false).unwrap();
+        assert!(target.join("SKILL.md").exists());
+    }
+
+    #[test]
+    fn project_mcp_toggle_writes_and_removes_managed_entry() {
+        let repo = repo_with_assets();
+        let project = tempfile::tempdir().unwrap();
+        let mut state = project_state(project.path());
+        let asset = mcp_asset();
+
+        toggle(&mut state, repo.path(), &asset, AgentKind::Cursor, true).unwrap();
+        let cfg = project.path().join(".cursor/mcp.json");
+        let value: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(
+            value["mcpServers"]["demo"]["_agentSync"],
+            serde_json::json!(true)
+        );
+
+        toggle(&mut state, repo.path(), &asset, AgentKind::Cursor, false).unwrap();
+        let value: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&cfg).unwrap()).unwrap();
+        assert!(value["mcpServers"].get("demo").is_none());
+    }
+
+    #[test]
+    fn project_rejects_rules() {
+        let repo = repo_with_assets();
+        let project = tempfile::tempdir().unwrap();
+        let mut state = project_state(project.path());
+
+        let err = toggle(
+            &mut state,
+            repo.path(),
+            &rule_asset(),
+            AgentKind::Claude,
+            true,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("only apply to agents"));
+        assert!(state.projects[0].agents.is_empty());
+    }
+
+    #[test]
+    fn project_enable_respects_library_switch() {
+        let repo = repo_with_assets();
+        let project = tempfile::tempdir().unwrap();
+        let mut state = project_state(project.path());
+        let asset = mcp_asset();
+        state.library_enabled.insert(asset.id.clone(), false);
+
+        let err = toggle(&mut state, repo.path(), &asset, AgentKind::Cursor, true).unwrap_err();
+        assert!(err.to_string().contains("disabled in the library"));
+        assert!(state.projects[0].agents.is_empty());
+    }
+
+    #[test]
+    fn project_toggle_reports_missing_folder_without_recreating_it() {
+        let repo = repo_with_assets();
+        let parent = tempfile::tempdir().unwrap();
+        let missing = parent.path().join("gone");
+        let mut state = project_state(&missing);
+        let asset = skill_asset();
+
+        toggle(&mut state, repo.path(), &asset, AgentKind::Cursor, true).unwrap();
+        assert!(!missing.exists());
+        let binding = state.projects[0]
+            .agents
+            .iter()
+            .find(|binding| binding.kind == AgentKind::Cursor)
+            .unwrap();
+        assert_eq!(binding.toggles[&asset.id].status, ApplyStatus::Error);
+        assert!(binding.toggles[&asset.id]
+            .message
+            .as_deref()
+            .is_some_and(|message| message.contains("Project folder not found")));
+    }
+
+    #[test]
+    fn checked_targets_include_project_bindings() {
+        let mut state = project_state(Path::new("C:/work/p"));
+        state.projects[0].agents.push(ProjectAgentBinding {
+            kind: AgentKind::Pi,
+            toggles: HashMap::from([(
+                "mcp:demo".to_string(),
+                AssetToggle {
+                    enabled: true,
+                    status: ApplyStatus::On,
+                    message: None,
+                },
+            )]),
+        });
+
+        let targets = checked_toggle_targets(&state, "mcp:demo");
+        assert!(targets.iter().any(|req| {
+            req.scope == "project"
+                && req.target_id == "p1"
+                && req.agent_kind == Some(AgentKind::Pi)
+                && !req.enabled
+        }));
+    }
 }

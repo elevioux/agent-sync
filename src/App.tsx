@@ -44,6 +44,12 @@ function App() {
     useState<AssetKind>("skill");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [importProgress, setImportProgress] = useState<string | null>(null);
+  const [importSummary, setImportSummary] = useState<null | {
+    imported: string[];
+    skipped: string[];
+    failed: { name: string; reason: string }[];
+  }>(null);
   const [selectedAgentKey, setSelectedAgentKey] = useState("cursor:native");
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
   const [projectAgentById, setProjectAgentById] = useState<
@@ -172,6 +178,14 @@ function App() {
     projectAgentOptions.some((opt) => opt.kind === rememberedProjectKind)
       ? rememberedProjectKind
       : projectAgentOptions[0]?.kind) ?? null;
+  const selectedProjectBinding = useMemo(
+    () =>
+      selectedProject?.agents.find(
+        (binding) => binding.kind === selectedProjectKind,
+      ),
+    [selectedProject, selectedProjectKind],
+  );
+  const projectToggles = selectedProjectBinding?.toggles ?? {};
   // Identity only. Toggle updates replace the agent object but must not refetch:
   // refetch sets loading and unmounts the list, which jumps scroll to the top.
   const refreshExternal = useCallback(async () => {
@@ -242,35 +256,62 @@ function App() {
     try {
       setError(null);
       const selected = await open({
-        multiple: false,
+        multiple: true,
         directory: true,
-        title: "Select skill folder",
+        title: "Select skill folders",
       });
-      if (!selected || Array.isArray(selected)) return;
+      if (!selected) return;
+      const paths = Array.isArray(selected) ? selected : [selected];
+      if (paths.length === 0) return;
+
       setBusy(true);
+      setImportSummary(null);
+      setImportProgress(null);
+      const imported: string[] = [];
+      const skipped: string[] = [];
+      const failed: { name: string; reason: string }[] = [];
+
       try {
-        const list = await api.importSkill(selected, false);
-        setAssets(list);
-        setAssetTab("skill");
-      } catch (e) {
-        const msg = String(e);
-        if (msg.includes("already exists")) {
-          const replace = await confirm(
-            `${msg}\n\nReplace the existing skill?`,
+        for (let index = 0; index < paths.length; index += 1) {
+          const path = paths[index];
+          const name = pathName(path);
+          setImportProgress(
+            `Importing ${index + 1}/${paths.length}: ${name}`,
           );
-          if (replace) {
-            const list = await api.importSkill(selected, true);
-            setAssets(list);
-            setAssetTab("skill");
+          try {
+            await api.importSkill(path, false);
+            imported.push(name);
+          } catch (e) {
+            const msg = String(e);
+            if (msg.includes("already exists")) {
+              const replace = await confirm(
+                `${msg}\n\nReplace the existing skill?`,
+              );
+              if (replace) {
+                try {
+                  await api.importSkill(path, true);
+                  imported.push(name);
+                } catch (replaceError) {
+                  failed.push({ name, reason: String(replaceError) });
+                }
+              } else {
+                skipped.push(name);
+              }
+            } else {
+              failed.push({ name, reason: msg });
+            }
           }
-        } else {
-          setError(msg);
         }
+
+        setAssets(await api.scanAssets());
+        setAssetTab("skill");
+      } finally {
+        setImportSummary({ imported, skipped, failed });
+        setImportProgress(null);
+        setBusy(false);
       }
     } catch (e) {
       setError(String(e));
-    } finally {
-      setBusy(false);
     }
   }
 
@@ -323,6 +364,28 @@ function App() {
       const next = await api.toggleAsset({
         scope: "agent",
         target_id: selectedAgent.id,
+        asset_id: assetId,
+        enabled,
+      });
+      setState(next);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      toggleLock.current = false;
+      setBusy(false);
+    }
+  }
+
+  async function onToggleProject(assetId: string, enabled: boolean) {
+    if (!selectedProject || !selectedProjectKind || toggleLock.current) return;
+    toggleLock.current = true;
+    try {
+      setBusy(true);
+      setError(null);
+      const next = await api.toggleAsset({
+        scope: "project",
+        target_id: selectedProject.id,
+        agent_kind: selectedProjectKind,
         asset_id: assetId,
         enabled,
       });
@@ -549,7 +612,7 @@ function App() {
                   disabled={busy}
                   onClick={() => void importSkill()}
                 >
-                  Import skill
+                  Import skills
                 </button>
               )}
               {assetTab === "mcp" && (
@@ -583,6 +646,48 @@ function App() {
                 </button>
               )}
             </div>
+
+            {importProgress && (
+              <p className="hint import-progress">{importProgress}</p>
+            )}
+            {importSummary && (
+              <div className="import-summary" role="status">
+                <div className="detail-head">
+                  <strong>Import result</strong>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => setImportSummary(null)}
+                  >
+                    Dismiss
+                  </button>
+                </div>
+                <p className="meta">
+                  Imported {importSummary.imported.length} · Skipped{" "}
+                  {importSummary.skipped.length} · Failed{" "}
+                  {importSummary.failed.length}
+                </p>
+                {importSummary.imported.length > 0 && (
+                  <p className="hint">
+                    Imported: {importSummary.imported.join(", ")}
+                  </p>
+                )}
+                {importSummary.skipped.length > 0 && (
+                  <p className="hint">
+                    Skipped: {importSummary.skipped.join(", ")}
+                  </p>
+                )}
+                {importSummary.failed.length > 0 && (
+                  <ul className="import-failures">
+                    {importSummary.failed.map((item, index) => (
+                      <li key={`${item.name}:${index}`}>
+                        <strong>{item.name}</strong>: {item.reason}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
 
             <ul className="rows">
               {listedAssets.map((asset) => {
@@ -814,6 +919,7 @@ function App() {
                       busy={busy}
                       agentKind={selectedAgent.kind}
                       assetKind={assetTab}
+                      scope="agent"
                       libraryEnabled={state.library_enabled}
                       ruleOrder={state.rule_order}
                       onToggle={onToggleAgent}
@@ -827,6 +933,7 @@ function App() {
                     <ExternalAssetsPanel
                       items={externalAssets}
                       kind={assetTab}
+                      scope="agent"
                       error={externalError}
                       onRefresh={() => void refreshExternal()}
                     />
@@ -873,7 +980,7 @@ function App() {
                       </button>
                     </div>
                     {projectAgentOptions.length === 0 || !selectedProjectKind ? (
-                      <p className="empty">No agent yet.</p>
+                      <p className="empty">Add an agent first.</p>
                     ) : (
                       <>
                         <div className="target-bar">
@@ -899,30 +1006,24 @@ function App() {
                           kinds={["skill", "mcp"]}
                           onChange={setProjectAssetTab}
                         />
-                        {externalError && (
-                          <p className="error-banner">{externalError}</p>
-                        )}
-                        <ul className="toggle-list">
-                          {externalAssets
-                            .filter((item) => item.kind === projectAssetTab)
-                            .map((item) => (
-                              <li key={`${item.kind}:${item.name}`} className="toggle-row">
-                                <div>
-                                  <div className="name">{item.name}</div>
-                                  <div className="meta repo-path" title={item.path}>
-                                    {item.path}
-                                  </div>
-                                </div>
-                              </li>
-                            ))}
-                          {externalAssets.filter((item) => item.kind === projectAssetTab)
-                            .length === 0 &&
-                            !externalError && (
-                              <li className="empty">
-                                No {ASSET_TAB_LABELS[projectAssetTab].toLowerCase()}.
-                              </li>
-                            )}
-                        </ul>
+                        <TogglePanel
+                          assets={assets}
+                          toggles={projectToggles}
+                          busy={busy}
+                          agentKind={selectedProjectKind}
+                          assetKind={projectAssetTab}
+                          scope="project"
+                          libraryEnabled={state.library_enabled}
+                          ruleOrder={state.rule_order}
+                          onToggle={onToggleProject}
+                        />
+                        <ExternalAssetsPanel
+                          items={externalAssets}
+                          kind={projectAssetTab}
+                          scope="project"
+                          error={externalError}
+                          onRefresh={() => void refreshExternal()}
+                        />
                       </>
                     )}
                   </div>
@@ -1020,6 +1121,12 @@ function App() {
   );
 }
 
+function pathName(path: string): string {
+  const trimmed = path.replace(/[\\/]+$/, "");
+  const parts = trimmed.split(/[\\/]/);
+  return parts[parts.length - 1] || path;
+}
+
 function libraryEmptyMessage(kind: AssetKind) {
   if (kind === "skill") {
     return "No skills yet. Import a skill folder, or add under ~/.agent-sync/skills.";
@@ -1030,12 +1137,18 @@ function libraryEmptyMessage(kind: AssetKind) {
   return "No rules yet. Add a rule, or place markdown under ~/.agent-sync/rules.";
 }
 
-function assetHint(agentKind: AgentKind, assetKind: AssetKind): string {
+function assetHint(
+  agentKind: AgentKind,
+  assetKind: AssetKind,
+  scope: "agent" | "project",
+): string {
   if (assetKind === "skill") {
-    return "Skills are copied into the agent (SKILL.md agentSync). Re-toggle after library updates. Unmanaged targets are skipped.";
+    const target = scope === "project" ? "project folder" : "agent";
+    return `Skills are copied into the ${target} (SKILL.md agentSync). Re-toggle after library updates. Unmanaged targets are skipped.`;
   }
   if (assetKind === "mcp") {
-    return "MCP merges into the agent config with _agentSync. Missing auth is marked for follow-up.";
+    const target = scope === "project" ? "project config" : "agent config";
+    return `MCP merges into the ${target} with _agentSync. Missing auth is marked for follow-up.`;
   }
   if (agentKind === "codex") {
     return "Codex has no global rules file.";
@@ -1079,25 +1192,30 @@ function AssetKindTabs({
 function ExternalAssetsPanel({
   items,
   kind,
+  scope,
   error,
   onRefresh,
 }: {
   items: ExternalAsset[];
   kind: AssetKind;
+  scope: "agent" | "project";
   error: string | null;
   onRefresh: () => void;
 }) {
   const filtered = items.filter((item) => item.kind === kind);
+  const where = scope === "agent" ? "on this agent" : "in this project";
   return (
     <div className="external-panel">
       <div className="detail-head">
-        <h2 className="detail-title">Already on agent</h2>
+        <h2 className="detail-title">
+          {scope === "agent" ? "Already on agent" : "Already in project"}
+        </h2>
         <button type="button" className="btn" onClick={onRefresh}>
           Refresh
         </button>
       </div>
       <p className="hint">
-        User-installed {ASSET_TAB_LABELS[kind].toLowerCase()} on this agent.
+        User-installed {ASSET_TAB_LABELS[kind].toLowerCase()} {where}.
         Display only — not editable here.
       </p>
       {error && <p className="error-banner">{error}</p>}
@@ -1124,8 +1242,7 @@ function ExternalAssetsPanel({
         ))}
         {filtered.length === 0 && !error && (
           <li className="empty">
-            No external {ASSET_TAB_LABELS[kind].toLowerCase()} found on this
-            agent.
+            No external {ASSET_TAB_LABELS[kind].toLowerCase()} found {where}.
           </li>
         )}
       </ul>
@@ -1139,6 +1256,7 @@ function TogglePanel({
   busy,
   agentKind,
   assetKind,
+  scope,
   libraryEnabled,
   ruleOrder,
   onToggle,
@@ -1149,6 +1267,7 @@ function TogglePanel({
   busy: boolean;
   agentKind: AgentKind;
   assetKind: AssetKind;
+  scope: "agent" | "project";
   libraryEnabled?: Record<string, boolean> | null;
   ruleOrder?: string[] | null;
   onToggle: (assetId: string, enabled: boolean) => void;
@@ -1335,7 +1454,7 @@ function TogglePanel({
           </li>
         )}
       </ul>
-      <p className="hint">{assetHint(agentKind, assetKind)}</p>
+      <p className="hint">{assetHint(agentKind, assetKind, scope)}</p>
     </div>
   );
 }
