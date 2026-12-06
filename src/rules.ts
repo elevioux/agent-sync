@@ -1,16 +1,11 @@
 import type { AgentKind, AssetInfo, AssetToggle } from "./types";
 
-/** Button label for the rules file this agent writes in the current scope. */
-export function ruleViewLabel(
-  kind: AgentKind,
-  scope: "agent" | "project",
-): string | null {
+/** Button label for the agent-global rules file this agent writes. */
+export function ruleViewLabel(kind: AgentKind): string | null {
   if (kind === "cursor") return null;
   if (kind === "claude") return "View CLAUDE.md";
-  if (kind === "codex") return scope === "project" ? "View AGENTS.md" : null;
-  if (kind === "pi") {
-    return scope === "project" ? "View APPEND_SYSTEM.md" : "View AGENTS.md";
-  }
+  if (kind === "codex") return null;
+  if (kind === "pi") return "View AGENTS.md";
   return null;
 }
 

@@ -1,5 +1,5 @@
 use super::{agent_home, AgentAdapter};
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 use crate::models::{AgentKind, Runtime};
 use std::path::{Path, PathBuf};
 
@@ -23,18 +23,9 @@ impl AgentAdapter for CodexAdapter {
         Ok(base.join(skill_name))
     }
 
-    fn rule_target(
-        &self,
-        runtime: &Runtime,
-        project: Option<&Path>,
-        _rule_name: &str,
-        _source_is_dir: bool,
-    ) -> AppResult<PathBuf> {
-        // Codex has no per-rule files: enabled library rules merge into one AGENTS.md.
-        Ok(match project {
-            Some(p) => p.join(".codex").join("AGENTS.md"),
-            None => agent_home(runtime)?.join(".codex").join("AGENTS.md"),
-        })
+    fn rule_target(&self, _home: &Path) -> AppResult<PathBuf> {
+        // Codex has no agent-global rules file; project rules are not supported.
+        Err(AppError::msg("Codex has no global rules file."))
     }
 
     fn mcp_config_path(&self, runtime: &Runtime, project: Option<&Path>) -> AppResult<PathBuf> {

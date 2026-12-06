@@ -46,4 +46,45 @@ if (rawInvokeWithCamel.test(apiSrc.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\
   process.exit(1);
 }
 
-console.log(`OK: ${commandAttrs.length} commands use snake_case IPC; api.ts uses ipcArgs.`);
+// Ensure every registered command is actually invoked, and every invoke is registered.
+const libSrc = fs.readFileSync(
+  path.join(root, "src-tauri", "src", "lib.rs"),
+  "utf8",
+);
+const handlerBlock = libSrc.match(/generate_handler!\[([\s\S]*?)\]/);
+const registered = handlerBlock
+  ? [...handlerBlock[1].matchAll(/commands::(\w+)/g)].map((m) => m[1])
+  : [];
+const invoked = [
+  ...apiSrc.matchAll(/invoke\s*(?:<[^>]*>)?\s*\(\s*["']([a-z_]+)["']/g),
+].map((m) => m[1]);
+
+if (registered.length === 0) {
+  console.error("No commands registered in src-tauri/src/lib.rs generate_handler!");
+  process.exit(1);
+}
+
+const registeredSet = new Set(registered);
+const invokedSet = new Set(invoked);
+const unusedCommands = registered.filter((name) => !invokedSet.has(name));
+const missingCommands = [...invokedSet].filter((name) => !registeredSet.has(name));
+
+if (unusedCommands.length || missingCommands.length) {
+  if (unusedCommands.length) {
+    console.error(
+      "Registered but never invoked by src/api.ts:\n- " +
+        unusedCommands.join("\n- "),
+    );
+  }
+  if (missingCommands.length) {
+    console.error(
+      "Invoked by src/api.ts but not registered in lib.rs:\n- " +
+        missingCommands.join("\n- "),
+    );
+  }
+  process.exit(1);
+}
+
+console.log(
+  `OK: ${commandAttrs.length} commands use snake_case IPC; ${registered.length} registered commands match api.ts; api.ts uses ipcArgs.`,
+);

@@ -53,32 +53,13 @@ fn library_asset(repo: &Path) -> AssetInfo {
 fn enable(repo: &Path, project: &Path, agent: AgentKind) {
     save_mcp_to(repo, &library_http(), true).unwrap();
     let asset = library_asset(repo);
-    let toggle = apply::apply_asset(
-        repo,
-        &asset,
-        &agent,
-        &Runtime::Native,
-        Some(project),
-        true,
-    );
-    assert_eq!(
-        toggle.status,
-        ApplyStatus::On,
-        "{:?}",
-        toggle.message
-    );
+    let toggle = apply::apply_asset(repo, &asset, &agent, &Runtime::Native, Some(project), true);
+    assert_eq!(toggle.status, ApplyStatus::On, "{:?}", toggle.message);
 }
 
 fn disable(repo: &Path, project: &Path, agent: AgentKind) {
     let asset = library_asset(repo);
-    let toggle = apply::apply_asset(
-        repo,
-        &asset,
-        &agent,
-        &Runtime::Native,
-        Some(project),
-        false,
-    );
+    let toggle = apply::apply_asset(repo, &asset, &agent, &Runtime::Native, Some(project), false);
     assert_eq!(toggle.status, ApplyStatus::Off, "{:?}", toggle.message);
 }
 
@@ -115,23 +96,30 @@ fn codex_sample_keeps_official_fields_when_library_mcp_is_enabled() {
         github["url"].as_str(),
         Some("https://github-mcp.example.com/mcp")
     );
-    assert_eq!(github["bearer_token_env_var"].as_str(), Some("GITHUB_TOKEN"));
     assert_eq!(
-        github["http_headers"]["X-Example"].as_str(),
-        Some("value")
+        github["bearer_token_env_var"].as_str(),
+        Some("GITHUB_TOKEN")
     );
+    assert_eq!(github["http_headers"]["X-Example"].as_str(), Some("value"));
     assert_eq!(
         github["env_http_headers"]["X-Auth"].as_str(),
         Some("AUTH_ENV")
     );
 
     let added = doc["mcp_servers"]["library-http"].as_table().unwrap();
-    assert_eq!(added["url"].as_str(), Some("https://example.com/library/mcp"));
+    assert_eq!(
+        added["url"].as_str(),
+        Some("https://example.com/library/mcp")
+    );
     assert_eq!(
         added["http_headers"]["Authorization"].as_str(),
         Some("Bearer library-token")
     );
-    let prefix = added.decor().prefix().and_then(|p| p.as_str()).unwrap_or("");
+    let prefix = added
+        .decor()
+        .prefix()
+        .and_then(|p| p.as_str())
+        .unwrap_or("");
     assert!(prefix.contains("agent-sync: managed"));
 
     disable(&repo, &project, AgentKind::Codex);
@@ -151,10 +139,7 @@ fn cursor_sample_keeps_auth_and_env_file() {
 
     enable(&repo, &project, AgentKind::Cursor);
     let value: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-    assert_eq!(
-        value["mcpServers"]["local-docs"]["envFile"],
-        json!(".env")
-    );
+    assert_eq!(value["mcpServers"]["local-docs"]["envFile"], json!(".env"));
     assert_eq!(
         value["mcpServers"]["local-docs"]["env"]["API_KEY"],
         json!("value")
@@ -173,7 +158,10 @@ fn cursor_sample_keeps_auth_and_env_file() {
     );
     let added = &value["mcpServers"]["library-http"];
     assert_eq!(added["url"], json!("https://example.com/library/mcp"));
-    assert_eq!(added["headers"]["Authorization"], json!("Bearer library-token"));
+    assert_eq!(
+        added["headers"]["Authorization"],
+        json!("Bearer library-token")
+    );
     assert_eq!(added["_agentSync"], json!(true));
 
     disable(&repo, &project, AgentKind::Cursor);
@@ -242,7 +230,9 @@ fn claude_user_sample_keeps_projects_and_top_level_keys() {
     let value: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(value["numStartups"], json!(3));
     assert!(value["mcpServers"].get("library-http").is_none());
-    assert!(value["projects"]["/tmp/demo"]["mcpServers"].get("stripe").is_some());
+    assert!(value["projects"]["/tmp/demo"]["mcpServers"]
+        .get("stripe")
+        .is_some());
 }
 
 #[test]
@@ -254,10 +244,7 @@ fn pi_sample_keeps_stdio_env_and_http_description() {
 
     enable(&repo, &project, AgentKind::Pi);
     let value: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-    assert_eq!(
-        value["mcpServers"]["filesystem"]["env"]["ROOT"],
-        json!(".")
-    );
+    assert_eq!(value["mcpServers"]["filesystem"]["env"]["ROOT"], json!("."));
     assert_eq!(
         value["mcpServers"]["filesystem"]["args"],
         json!(["-y", "@modelcontextprotocol/server-filesystem", "."])
@@ -271,7 +258,10 @@ fn pi_sample_keeps_stdio_env_and_http_description() {
         json!("Bearer ${DOCS_TOKEN}")
     );
     assert_eq!(value["mcpServers"]["library-http"]["type"], json!("http"));
-    assert_eq!(value["mcpServers"]["library-http"]["_agentSync"], json!(true));
+    assert_eq!(
+        value["mcpServers"]["library-http"]["_agentSync"],
+        json!(true)
+    );
 
     disable(&repo, &project, AgentKind::Pi);
     let value: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();

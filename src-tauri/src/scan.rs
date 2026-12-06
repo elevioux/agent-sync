@@ -16,7 +16,12 @@ pub fn scan_repo(repo: &Path) -> AppResult<Vec<AssetInfo>> {
     for entry in catalog.assets {
         assets.push(asset_from_catalog(repo, &entry));
     }
-    assets.sort_by(|a, b| a.kind.as_order().cmp(&b.kind.as_order()).then(a.name.cmp(&b.name)));
+    assets.sort_by(|a, b| {
+        a.kind
+            .as_order()
+            .cmp(&b.kind.as_order())
+            .then(a.name.cmp(&b.name))
+    });
     Ok(assets)
 }
 
@@ -187,7 +192,11 @@ mod tests {
         assert_eq!(mcp.detail.as_deref(), Some("npx"));
         assert_eq!(rule.detail.as_deref(), Some("# rules"));
         assert!(!dir.path().join("skills/hello-skill").exists());
-        assert!(dir.path().join(&skill.relative_path).join("SKILL.md").is_file());
+        assert!(dir
+            .path()
+            .join(&skill.relative_path)
+            .join("SKILL.md")
+            .is_file());
 
         let again = scan_repo(dir.path()).unwrap();
         let skill_again = again
@@ -206,4 +215,3 @@ mod tests {
         assert_eq!(m.command.as_deref(), Some("npx"));
     }
 }
-

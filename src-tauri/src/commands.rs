@@ -1,3 +1,4 @@
+use crate::adapters::agent_home;
 use crate::apply::{self, project_name_from_path};
 use crate::catalog;
 use crate::discover::{self, ExternalAsset};
@@ -5,7 +6,7 @@ use crate::error::{AppError, AppResult};
 use crate::import_asset;
 use crate::models::{
     AgentKind, AgentTarget, AppState, ApplyStatus, AssetInfo, AssetKind, AssetToggle, McpManifest,
-    PlatformInfo, ProjectAgentBinding, ProjectTarget, RuleFileView, Runtime,
+    PlatformInfo, ProjectTarget, RuleFileView, Runtime,
 };
 use crate::runtime;
 use crate::scan;
@@ -52,28 +53,6 @@ fn insert_agents(state: &mut AppState, selections: &[(AgentKind, Runtime)]) {
     }
 }
 
-/// Project files live in the project folder. Runtime only picks a global home.
-fn project_file_runtime() -> Runtime {
-    Runtime::Native
-}
-
-fn find_project_binding<'a>(
-    project: &'a ProjectTarget,
-    kind: &AgentKind,
-) -> Option<&'a ProjectAgentBinding> {
-    project.agents.iter().find(|binding| binding.kind == *kind)
-}
-
-fn find_project_binding_mut<'a>(
-    project: &'a mut ProjectTarget,
-    kind: &AgentKind,
-) -> Option<&'a mut ProjectAgentBinding> {
-    project
-        .agents
-        .iter_mut()
-        .find(|binding| binding.kind == *kind)
-}
-
 #[cfg(test)]
 mod ensure_agents_tests {
     use super::insert_agents;
@@ -90,18 +69,12 @@ mod ensure_agents_tests {
             }],
             ..Default::default()
         };
-        insert_agents(
-            &mut state,
-            &[(AgentKind::Pi, Runtime::Native)],
-        );
+        insert_agents(&mut state, &[(AgentKind::Pi, Runtime::Native)]);
         assert_eq!(state.agents.len(), 1);
         assert_eq!(state.agents[0].kind, AgentKind::Pi);
         assert!(state.projects[0].agents.is_empty());
 
-        insert_agents(
-            &mut state,
-            &[(AgentKind::Pi, Runtime::Native)],
-        );
+        insert_agents(&mut state, &[(AgentKind::Pi, Runtime::Native)]);
         assert_eq!(state.agents.len(), 1);
         assert!(state.projects[0].agents.is_empty());
 
@@ -172,9 +145,11 @@ pub fn save_mcp(
             .ok_or_else(|| AppError::msg("MCP not found in library"))?;
         let old_name = entry.name.clone();
         if prepared.name != old_name {
-            if current.assets.iter().any(|asset| {
-                asset.kind == AssetKind::Mcp && asset.name == prepared.name
-            }) {
+            if current
+                .assets
+                .iter()
+                .any(|asset| asset.kind == AssetKind::Mcp && asset.name == prepared.name)
+            {
                 return Err(AppError::msg(catalog::exists_message(
                     AssetKind::Mcp,
                     &prepared.name,
@@ -464,18 +439,14 @@ pub fn list_external_assets(
     agent_kind: Option<AgentKind>,
 ) -> AppResult<Vec<ExternalAsset>> {
     let state = store.get()?;
-    let (kind, runtime, project) = match scope.as_str() {
+    match scope.as_str() {
         "agent" => {
             let agent = state
                 .agents
                 .iter()
                 .find(|a| a.id == target_id)
                 .ok_or_else(|| AppError::msg("Agent not found"))?;
-            (
-                agent.kind.clone(),
-                agent.runtime.clone(),
-                None::<PathBuf>,
-            )
+            discover::list_external(&agent.kind, &agent.runtime)
         }
         "project" => {
             let project = state
@@ -484,11 +455,10 @@ pub fn list_external_assets(
                 .find(|p| p.id == target_id)
                 .ok_or_else(|| AppError::msg("Project not found"))?;
             let kind = agent_kind.ok_or_else(|| AppError::msg("agent_kind required"))?;
-            return discover::list_project_installed(&kind, Path::new(&project.path));
+            discover::list_project_installed(&kind, Path::new(&project.path))
         }
-        _ => return Err(AppError::msg("Invalid scope")),
-    };
-    discover::list_external(&kind, &runtime, project.as_deref())
+        _ => Err(AppError::msg("Invalid scope")),
+    }
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -593,10 +563,7 @@ fn apply_toggle_request(
             let skipped = AssetToggle {
                 enabled: req.enabled,
                 status: ApplyStatus::Skipped,
-                message: Some(
-                    "Codex has no global rules file."
-                        .into(),
-                ),
+                message: Some("Codex has no global rules file.".into()),
             };
             let agent = state
                 .agents
@@ -645,11 +612,16 @@ fn apply_toggle_request(
 
         let mut outcomes = Vec::with_capacity(targets.len());
         for (_, target_runtime) in &targets {
+            let home = if agent_kind == AgentKind::Cursor {
+                None
+            } else {
+                Some(agent_home(target_runtime)?)
+            };
             outcomes.push(apply::apply_rules_merge(
                 repo_path,
                 &agent_kind,
                 target_runtime,
-                None,
+                home.as_deref(),
                 &enabled_rules,
             )?);
         }
@@ -699,14 +671,8 @@ fn apply_toggle_request(
         return Ok(());
     }
 
-    let result: AssetToggle = apply::apply_asset(
-        repo_path,
-        &asset,
-        &agent_kind,
-        &runtime,
-        None,
-        req.enabled,
-    );
+    let result: AssetToggle =
+        apply::apply_asset(repo_path, &asset, &agent_kind, &runtime, None, req.enabled);
     let agent = state
         .agents
         .iter_mut()
@@ -717,92 +683,22 @@ fn apply_toggle_request(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn asset_destination(
-    store: State<'_, StateStore>,
-    scope: String,
-    target_id: String,
-    agent_kind: Option<AgentKind>,
-    asset_id: String,
-) -> AppResult<String> {
-    let state = store.get()?;
-    let repo_path = store.repo_path()?;
-    let assets = scan::scan_repo(&repo_path)?;
-    let asset = assets
-        .iter()
-        .find(|a| a.id == asset_id)
-        .ok_or_else(|| AppError::msg("Asset not found"))?;
-
-    let (kind, runtime, project) = match scope.as_str() {
-        "agent" => {
-            let agent = state
-                .agents
-                .iter()
-                .find(|a| a.id == target_id)
-                .ok_or_else(|| AppError::msg("Agent not found"))?;
-            (agent.kind.clone(), agent.runtime.clone(), None)
-        }
-        "project" => {
-            let project = state
-                .projects
-                .iter()
-                .find(|p| p.id == target_id)
-                .ok_or_else(|| AppError::msg("Project not found"))?;
-            let kind = agent_kind.ok_or_else(|| AppError::msg("agent_kind required"))?;
-            find_project_binding(project, &kind)
-                .ok_or_else(|| AppError::msg("binding not found"))?;
-            (
-                kind,
-                project_file_runtime(),
-                Some(PathBuf::from(&project.path)),
-            )
-        }
-        _ => return Err(AppError::msg("Invalid scope")),
-    };
-
-    apply::destination_for(
-        &repo_path,
-        asset,
-        &kind,
-        &runtime,
-        project.as_deref(),
-    )
-}
-
-#[tauri::command(rename_all = "snake_case")]
 pub fn read_merged_rule(
     store: State<'_, StateStore>,
     scope: String,
     target_id: String,
-    agent_kind: Option<AgentKind>,
 ) -> AppResult<RuleFileView> {
+    if scope != "agent" {
+        return Err(AppError::msg("Rules only apply to agents, not projects."));
+    }
     let state = store.get()?;
-    let (kind, runtime, project) = match scope.as_str() {
-        "agent" => {
-            let agent = state
-                .agents
-                .iter()
-                .find(|a| a.id == target_id)
-                .ok_or_else(|| AppError::msg("Agent not found"))?;
-            (agent.kind.clone(), agent.runtime.clone(), None)
-        }
-        "project" => {
-            let project = state
-                .projects
-                .iter()
-                .find(|p| p.id == target_id)
-                .ok_or_else(|| AppError::msg("Project not found"))?;
-            let kind = agent_kind.ok_or_else(|| AppError::msg("agent_kind required"))?;
-            find_project_binding(project, &kind)
-                .ok_or_else(|| AppError::msg("Project agent binding not found"))?;
-            (
-                kind,
-                project_file_runtime(),
-                Some(PathBuf::from(&project.path)),
-            )
-        }
-        _ => return Err(AppError::msg("Invalid scope")),
-    };
-    apply::read_merged_rule(&kind, &runtime, project.as_deref())
+    let agent = state
+        .agents
+        .iter()
+        .find(|a| a.id == target_id)
+        .ok_or_else(|| AppError::msg("Agent not found"))?;
+    let home = agent_home(&agent.runtime)?;
+    apply::read_merged_rule(&agent.kind, &agent.runtime, &home)
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -823,11 +719,9 @@ pub fn reorder_rules(
 }
 
 struct RuleApplyTarget {
-    scope: &'static str,
     target_id: String,
     kind: AgentKind,
     runtime: Runtime,
-    project: Option<PathBuf>,
 }
 
 fn rule_apply_targets(state: &AppState) -> Vec<RuleApplyTarget> {
@@ -835,55 +729,34 @@ fn rule_apply_targets(state: &AppState) -> Vec<RuleApplyTarget> {
         .agents
         .iter()
         .map(|agent| RuleApplyTarget {
-            scope: "agent",
             target_id: agent.id.clone(),
             kind: agent.kind.clone(),
             runtime: agent.runtime.clone(),
-            project: None,
         })
         .collect()
 }
 
-fn toggles_for(state: &AppState, target: &RuleApplyTarget) -> std::collections::HashMap<String, AssetToggle> {
-    match target.scope {
-        "agent" => state
-            .agents
-            .iter()
-            .find(|agent| agent.id == target.target_id)
-            .map(|agent| agent.toggles.clone())
-            .unwrap_or_default(),
-        "project" => state
-            .projects
-            .iter()
-            .find(|project| project.id == target.target_id)
-            .and_then(|project| find_project_binding(project, &target.kind))
-            .map(|binding| binding.toggles.clone())
-            .unwrap_or_default(),
-        _ => Default::default(),
-    }
+fn toggles_for(
+    state: &AppState,
+    target: &RuleApplyTarget,
+) -> std::collections::HashMap<String, AssetToggle> {
+    state
+        .agents
+        .iter()
+        .find(|agent| agent.id == target.target_id)
+        .map(|agent| agent.toggles.clone())
+        .unwrap_or_default()
 }
 
 fn toggles_mut<'a>(
     state: &'a mut AppState,
     target: &RuleApplyTarget,
 ) -> Option<&'a mut std::collections::HashMap<String, AssetToggle>> {
-    match target.scope {
-        "agent" => state
-            .agents
-            .iter_mut()
-            .find(|agent| agent.id == target.target_id)
-            .map(|agent| &mut agent.toggles),
-        "project" => {
-            let kind = target.kind.clone();
-            state
-                .projects
-                .iter_mut()
-                .find(|project| project.id == target.target_id)
-                .and_then(|project| find_project_binding_mut(project, &kind))
-                .map(|binding| &mut binding.toggles)
-        }
-        _ => None,
-    }
+    state
+        .agents
+        .iter_mut()
+        .find(|agent| agent.id == target.target_id)
+        .map(|agent| &mut agent.toggles)
 }
 
 /// Rewrite merged rule files that are already on, using the saved library order.
@@ -895,7 +768,7 @@ fn reapply_enabled_rules(
     let order = state.rule_order.clone();
     let targets = rule_apply_targets(state);
     for target in targets {
-        if target.kind == AgentKind::Codex && target.project.is_none() {
+        if target.kind == AgentKind::Codex {
             continue;
         }
         let toggles = toggles_for(state, &target);
@@ -914,11 +787,16 @@ fn reapply_enabled_rules(
             continue;
         }
         apply::sort_rules(&mut enabled, &order);
+        let home = if target.kind == AgentKind::Cursor {
+            None
+        } else {
+            Some(agent_home(&target.runtime)?)
+        };
         let result = apply::apply_rules_merge(
             repo,
             &target.kind,
             &target.runtime,
-            target.project.as_deref(),
+            home.as_deref(),
             &enabled,
         )?;
         if let Some(slot) = toggles_mut(state, &target) {
@@ -932,4 +810,3 @@ fn reapply_enabled_rules(
     }
     Ok(())
 }
-

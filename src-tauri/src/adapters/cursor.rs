@@ -23,19 +23,9 @@ impl AgentAdapter for CursorAdapter {
         Ok(base.join(skill_name))
     }
 
-    fn rule_target(
-        &self,
-        runtime: &Runtime,
-        project: Option<&Path>,
-        _rule_name: &str,
-        _source_is_dir: bool,
-    ) -> AppResult<PathBuf> {
-        // Enabled library rules merge into one AGENTS.mdc under .cursor/rules.
-        let base = match project {
-            Some(p) => p.join(".cursor").join("rules"),
-            None => agent_home(runtime)?.join(".cursor").join("rules"),
-        };
-        Ok(base.join("AGENTS.mdc"))
+    fn rule_target(&self, home: &Path) -> AppResult<PathBuf> {
+        // Enabled library rules are copied into Cursor User Rules, never written here.
+        Ok(home.join(".cursor").join("rules").join("AGENTS.mdc"))
     }
 
     fn mcp_config_path(&self, runtime: &Runtime, project: Option<&Path>) -> AppResult<PathBuf> {

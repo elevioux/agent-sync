@@ -1,6 +1,6 @@
 # Agent Sync
 
-Desktop app to manage a unified skill / MCP / rule repo and apply assets to Cursor, Claude Code, and Codex (global or per-project). Windows supports WSL runtimes.
+Desktop app to manage a unified skill / MCP / rule repo and apply assets to Cursor, Claude Code, Codex, and Pi. Assets are written to each agent's global config; project pages list skills and MCP already present in the project folder as read-only. Windows supports WSL runtimes.
 
 ## Stack
 
@@ -16,7 +16,9 @@ npm install
 npm run tauri dev
 ```
 
-Assets live in `~/.agent-sync` (`skills/`, `rules/`, `mcp/`). On first launch the folder is created automatically.
+Assets live in `~/.agent-sync` (`skills/`, `rules/`, `mcp/`), indexed by `catalog.json`. On first launch the folder is created automatically. App state (added agents and projects, toggles, library switches) lives in the OS app-data directory as `state.json`; it is separate from the library.
+
+If `state.json` cannot be parsed the app refuses to start and leaves the file untouched instead of silently resetting your configuration.
 
 ## Automated checks (run before manual UI testing)
 

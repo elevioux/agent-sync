@@ -1,4 +1,4 @@
-use crate::adapters::{adapter_for, AgentAdapter, McpConfigFormat};
+use crate::adapters::{adapter_for, agent_home, AgentAdapter, McpConfigFormat};
 use crate::codex_mcp;
 use crate::error::{AppError, AppResult};
 use crate::frontmatter::{ensure_agent_sync_marker, has_agent_sync_marker};
@@ -8,7 +8,6 @@ use crate::models::{
 use crate::runtime::{self, LinkProbe};
 use crate::scan::{asset_source_path, load_mcp_manifest};
 use serde_json::{json, Map, Value};
-use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
@@ -44,43 +43,45 @@ fn try_apply(
             apply_skill_copy(repo, asset, adapter.as_ref(), runtime, project, enable)
         }
         AssetKind::Rule => {
-            if *agent == AgentKind::Codex && project.is_none() {
+            if project.is_some() {
+                return Err(AppError::msg("Rules only apply to agents, not projects."));
+            }
+            if *agent == AgentKind::Codex {
                 return Ok(AssetToggle {
                     enabled: enable,
                     status: ApplyStatus::Skipped,
-                    message: Some(
-                        "Codex has no global rules file."
-                            .into(),
-                    ),
+                    message: Some("Codex has no global rules file.".into()),
                 });
             }
             let enabled = if enable { vec![asset.clone()] } else { vec![] };
-            apply_rules_merge(repo, agent, runtime, project, &enabled)
+            let home = if *agent == AgentKind::Cursor {
+                None
+            } else {
+                Some(agent_home(runtime)?)
+            };
+            apply_rules_merge(repo, agent, runtime, home.as_deref(), &enabled)
         }
         AssetKind::Mcp => apply_mcp(repo, asset, adapter.as_ref(), runtime, project, enable),
     }
 }
 
-/// Rebuild the agent-local merged rules file from enabled rules (UI order preserved).
+/// Rebuild the agent-global merged rules file from enabled rules (UI order preserved).
 ///
-/// Agent-global targets (projects do not take rules; never project-root AGENTS.md / CLAUDE.md):
 /// - Claude: `.claude/CLAUDE.md`
-/// - Pi: `~/.pi/agent/AGENTS.md`
+/// - Pi: `.pi/agent/AGENTS.md`
 /// - Cursor and Codex: no rules file. Cursor rules are copied into User Rules.
 pub fn apply_rules_merge(
     repo: &Path,
     agent: &AgentKind,
     runtime: &Runtime,
-    project: Option<&Path>,
+    home: Option<&Path>,
     enabled_rules: &[AssetInfo],
 ) -> AppResult<AssetToggle> {
-    if *agent == AgentKind::Codex && project.is_none() {
+    if *agent == AgentKind::Codex {
         return Ok(AssetToggle {
             enabled: !enabled_rules.is_empty(),
             status: ApplyStatus::Skipped,
-            message: Some(
-                "Codex has no global rules file.".into(),
-            ),
+            message: Some("Codex has no global rules file.".into()),
         });
     }
     // The editor does not load ~/.cursor/rules/AGENTS.mdc. Do not write it.
@@ -96,19 +97,14 @@ pub fn apply_rules_merge(
         });
     }
 
+    let home = home.ok_or_else(|| AppError::msg("Agent home is required for global rules."))?;
     let adapter = adapter_for(agent);
-    let target = adapter.rule_target(runtime, project, "_", false)?;
+    let target = adapter.rule_target(home)?;
     let rel_label = match agent {
         AgentKind::Cursor => ".cursor/rules/AGENTS.mdc",
         AgentKind::Claude => ".claude/CLAUDE.md",
-        AgentKind::Codex => ".codex/AGENTS.md",
-        AgentKind::Pi => {
-            if project.is_some() {
-                ".pi/APPEND_SYSTEM.md"
-            } else {
-                ".pi/agent/AGENTS.md"
-            }
-        }
+        AgentKind::Codex => "rules file",
+        AgentKind::Pi => ".pi/agent/AGENTS.md",
     };
 
     match merged_file_state(&target, runtime)? {
@@ -125,7 +121,10 @@ pub fn apply_rules_merge(
     }
 
     if enabled_rules.is_empty() {
-        if matches!(merged_file_state(&target, runtime)?, MergedFileState::Managed) {
+        if matches!(
+            merged_file_state(&target, runtime)?,
+            MergedFileState::Managed
+        ) {
             runtime::remove_path(&target, runtime)?;
         }
         return Ok(AssetToggle {
@@ -190,7 +189,10 @@ pub fn normalize_rule_order(rules: &[AssetInfo], requested: &[String]) -> Vec<St
         if id.is_empty() || out.iter().any(|existing| existing == id) {
             continue;
         }
-        if rules.iter().any(|rule| rule.kind == AssetKind::Rule && rule.id == id) {
+        if rules
+            .iter()
+            .any(|rule| rule.kind == AssetKind::Rule && rule.id == id)
+        {
             out.push(id.to_string());
         }
     }
@@ -201,22 +203,6 @@ pub fn normalize_rule_order(rules: &[AssetInfo], requested: &[String]) -> Vec<St
     rest.sort_by(|a, b| a.name.cmp(&b.name));
     out.extend(rest.into_iter().map(|rule| rule.id.clone()));
     out
-}
-
-/// Backward-compatible alias used by older tests / call sites.
-pub fn apply_codex_rules_rebuild(
-    repo: &Path,
-    runtime: &Runtime,
-    project: &Path,
-    enabled_rules: &[AssetInfo],
-) -> AppResult<AssetToggle> {
-    apply_rules_merge(
-        repo,
-        &AgentKind::Codex,
-        runtime,
-        Some(project),
-        enabled_rules,
-    )
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -254,7 +240,9 @@ fn read_rule_body(repo: &Path, asset: &AssetInfo) -> AppResult<String> {
                 continue;
             }
             if path.is_file()
-                && (name.ends_with(".md") || name.ends_with(".mdc") || name.eq_ignore_ascii_case("AGENTS.md"))
+                && (name.ends_with(".md")
+                    || name.ends_with(".mdc")
+                    || name.eq_ignore_ascii_case("AGENTS.md"))
             {
                 parts.push(fs::read_to_string(path)?);
             }
@@ -418,9 +406,7 @@ fn apply_mcp(
     }
 
     let wrote = match format {
-        McpConfigFormat::CodexToml => {
-            codex_mcp::upsert_entry(&config_path, runtime, &manifest)
-        }
+        McpConfigFormat::CodexToml => codex_mcp::upsert_entry(&config_path, runtime, &manifest),
         McpConfigFormat::JsonMcpServers => upsert_mcp_entry(&config_path, runtime, &manifest),
     };
     if let Err(err) = wrote {
@@ -451,9 +437,10 @@ fn apply_mcp(
 }
 
 fn mcp_has_authorization_header(manifest: &McpManifest) -> bool {
-    manifest.headers.iter().any(|(k, v)| {
-        k.eq_ignore_ascii_case("authorization") && !v.trim().is_empty()
-    })
+    manifest
+        .headers
+        .iter()
+        .any(|(k, v)| k.eq_ignore_ascii_case("authorization") && !v.trim().is_empty())
 }
 
 /// Auth types that still need agent-side follow-up after config write.
@@ -570,7 +557,10 @@ fn json_mcp_key_blocked(path: &Path, runtime: &Runtime, name: &str) -> AppResult
 
 fn drop_managed_json_mcp(path: &Path, runtime: &Runtime, name: &str) -> AppResult<()> {
     let mut root = read_json_object(path, runtime)?;
-    let Some(servers) = root.get_mut("mcpServers").and_then(|value| value.as_object_mut()) else {
+    let Some(servers) = root
+        .get_mut("mcpServers")
+        .and_then(|value| value.as_object_mut())
+    else {
         return Ok(());
     };
     let Some(entry) = servers.get(name) else {
@@ -609,50 +599,18 @@ fn remove_mcp_entry(path: &Path, runtime: &Runtime, name: &str) -> AppResult<()>
     runtime::write_text_file(path, &pretty, runtime)
 }
 
-/// Read the merged rules file this agent actually uses. `content` is absent when the file is not there.
+/// Read the agent-global merged rules file. `content` is absent when the file is not there.
 pub fn read_merged_rule(
     agent: &AgentKind,
     runtime: &Runtime,
-    project: Option<&Path>,
+    home: &Path,
 ) -> AppResult<RuleFileView> {
-    let path = adapter_for(agent).rule_target(runtime, project, "_", false)?;
+    let path = adapter_for(agent).rule_target(home)?;
     let content = runtime::read_text_file(&path, runtime)?;
     Ok(RuleFileView {
         path: path.display().to_string(),
         content,
     })
-}
-
-pub fn destination_for(
-    repo: &Path,
-    asset: &AssetInfo,
-    agent: &AgentKind,
-    runtime: &Runtime,
-    project: Option<&Path>,
-) -> AppResult<String> {
-    let adapter = adapter_for(agent);
-    let source = asset_source_path(repo, &asset.relative_path);
-    let path = match asset.kind {
-        AssetKind::Skill => adapter.skill_target(runtime, project, &asset.name)?,
-        AssetKind::Rule => {
-            adapter.rule_target(runtime, project, &asset.name, source.is_dir())?
-        }
-        AssetKind::Mcp => adapter.mcp_config_path(runtime, project)?,
-    };
-    Ok(path.display().to_string())
-}
-
-pub fn default_agent_bindings(runtime: Runtime) -> Vec<(AgentKind, Runtime)> {
-    vec![
-        (AgentKind::Cursor, runtime.clone()),
-        (AgentKind::Claude, runtime.clone()),
-        (AgentKind::Codex, runtime.clone()),
-        (AgentKind::Pi, runtime),
-    ]
-}
-
-pub fn empty_toggles() -> HashMap<String, AssetToggle> {
-    HashMap::new()
 }
 
 pub fn project_name_from_path(path: &Path) -> String {
@@ -806,7 +764,11 @@ mod tests {
             .join("skills")
             .join("hello-skill");
         fs::create_dir_all(&target).unwrap();
-        fs::write(target.join("SKILL.md"), "---\nname: hello-skill\n---\n\n# x\n").unwrap();
+        fs::write(
+            target.join("SKILL.md"),
+            "---\nname: hello-skill\n---\n\n# x\n",
+        )
+        .unwrap();
 
         let off = apply_asset(
             repo.path(),
@@ -832,35 +794,35 @@ mod tests {
     }
 
     #[test]
-    fn rules_merge_rebuild_and_clear_for_codex_and_cursor() {
+    fn rules_merge_rebuild_and_clear_for_claude_and_cursor() {
         let repo = fixture_repo();
         fs::write(repo.path().join("rules/alpha.md"), "# Alpha\n").unwrap();
         fs::write(repo.path().join("rules/beta.md"), "# Beta\n").unwrap();
-        let project = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
         let a = rule_asset("alpha", "alpha.md");
         let b = rule_asset("beta", "beta.md");
 
-        let codex_path = project.path().join(".codex").join("AGENTS.md");
+        let claude_path = home.path().join(".claude").join("CLAUDE.md");
         let on = apply_rules_merge(
             repo.path(),
-            &AgentKind::Codex,
+            &AgentKind::Claude,
             &Runtime::Native,
-            Some(project.path()),
+            Some(home.path()),
             &[a.clone(), b.clone()],
         )
         .unwrap();
         assert_eq!(on.status, ApplyStatus::On);
-        let raw = fs::read_to_string(&codex_path).unwrap();
+        let raw = fs::read_to_string(&claude_path).unwrap();
         assert!(has_agent_sync_marker(&raw));
         assert!(raw.contains("# Alpha") && raw.contains("# Beta"));
 
-        let cursor_path = project.path().join(".cursor").join("rules").join("AGENTS.mdc");
+        let cursor_path = home.path().join(".cursor").join("rules").join("AGENTS.mdc");
         let cursor_on = apply_rules_merge(
             repo.path(),
             &AgentKind::Cursor,
             &Runtime::Native,
-            Some(project.path()),
-            &[a.clone()],
+            Some(home.path()),
+            &[a],
         )
         .unwrap();
         assert_eq!(cursor_on.status, ApplyStatus::On);
@@ -868,23 +830,22 @@ mod tests {
 
         let off = apply_rules_merge(
             repo.path(),
-            &AgentKind::Codex,
+            &AgentKind::Claude,
             &Runtime::Native,
-            Some(project.path()),
+            Some(home.path()),
             &[],
         )
         .unwrap();
         assert_eq!(off.status, ApplyStatus::Off);
-        assert!(!codex_path.exists());
-        let _ = b;
+        assert!(!claude_path.exists());
     }
 
     #[test]
     fn rules_merge_skips_user_owned_file() {
         let repo = fixture_repo();
         fs::write(repo.path().join("rules/alpha.md"), "# Alpha\n").unwrap();
-        let project = tempfile::tempdir().unwrap();
-        let path = project.path().join(".claude").join("CLAUDE.md");
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join(".claude").join("CLAUDE.md");
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, "# mine\n").unwrap();
 
@@ -892,12 +853,31 @@ mod tests {
             repo.path(),
             &AgentKind::Claude,
             &Runtime::Native,
-            Some(project.path()),
+            Some(home.path()),
             &[rule_asset("alpha", "alpha.md")],
         )
         .unwrap();
         assert_eq!(result.status, ApplyStatus::Skipped);
         assert_eq!(fs::read_to_string(&path).unwrap(), "# mine\n");
+    }
+
+    #[test]
+    fn rule_asset_rejects_project_scope() {
+        let repo = fixture_repo();
+        let project = tempfile::tempdir().unwrap();
+        let result = apply_asset(
+            repo.path(),
+            &rule_asset("agents-core", "agents-core.md"),
+            &AgentKind::Claude,
+            &Runtime::Native,
+            Some(project.path()),
+            true,
+        );
+        assert_eq!(result.status, ApplyStatus::Error);
+        assert!(result
+            .message
+            .as_deref()
+            .is_some_and(|message| message.contains("only apply to agents")));
     }
 
     #[test]
@@ -931,10 +911,7 @@ mod tests {
         let cfg_path = project.path().join(".cursor").join("mcp.json");
         let raw = fs::read_to_string(cfg_path).unwrap();
         let value: Value = serde_json::from_str(&raw).unwrap();
-        assert_eq!(
-            value["mcpServers"]["demo"]["command"],
-            json!("echo")
-        );
+        assert_eq!(value["mcpServers"]["demo"]["command"], json!("echo"));
         assert_eq!(value["mcpServers"]["demo"]["_agentSync"], json!(true));
     }
 
@@ -1062,8 +1039,7 @@ mod tests {
         assert_eq!(result.status, ApplyStatus::On);
 
         let cfg_path = project.path().join(".cursor").join("mcp.json");
-        let value: Value =
-            serde_json::from_str(&fs::read_to_string(cfg_path).unwrap()).unwrap();
+        let value: Value = serde_json::from_str(&fs::read_to_string(cfg_path).unwrap()).unwrap();
         assert_eq!(value["mcpServers"]["remote"]["type"], json!("http"));
         assert_eq!(
             value["mcpServers"]["remote"]["url"],
@@ -1183,44 +1159,23 @@ mod tests {
     }
 
     #[test]
-    fn destination_for_skill_in_project() {
-        let repo = fixture_repo();
-        let project = tempfile::tempdir().unwrap();
-        let dest = destination_for(
-            repo.path(),
-            &skill_asset(),
-            &AgentKind::Cursor,
-            &Runtime::Native,
-            Some(project.path()),
-        )
-        .unwrap();
-        assert!(dest.contains("hello-skill"));
-        assert!(dest.contains(".cursor"));
-    }
-
-    #[test]
-    fn read_merged_rule_returns_each_agents_file() {
-        let project = tempfile::tempdir().unwrap();
-        let claude = project.path().join(".claude").join("CLAUDE.md");
+    fn read_merged_rule_returns_global_paths() {
+        let home = tempfile::tempdir().unwrap();
+        let claude = home.path().join(".claude").join("CLAUDE.md");
         fs::create_dir_all(claude.parent().unwrap()).unwrap();
         fs::write(&claude, "claude body\n").unwrap();
 
-        let view = read_merged_rule(&AgentKind::Claude, &Runtime::Native, Some(project.path()))
-            .unwrap();
+        let view = read_merged_rule(&AgentKind::Claude, &Runtime::Native, home.path()).unwrap();
         assert!(norm_path(&view.path).ends_with(".claude/CLAUDE.md"));
         assert_eq!(view.content.as_deref(), Some("claude body\n"));
 
-        let codex = read_merged_rule(&AgentKind::Codex, &Runtime::Native, Some(project.path()))
-            .unwrap();
-        assert!(norm_path(&codex.path).ends_with(".codex/AGENTS.md"));
-        assert!(codex.content.is_none());
+        assert!(read_merged_rule(&AgentKind::Codex, &Runtime::Native, home.path()).is_err());
 
-        let cursor = read_merged_rule(&AgentKind::Cursor, &Runtime::Native, Some(project.path()))
-            .unwrap();
+        let cursor = read_merged_rule(&AgentKind::Cursor, &Runtime::Native, home.path()).unwrap();
         assert!(norm_path(&cursor.path).ends_with(".cursor/rules/AGENTS.mdc"));
 
-        let pi = read_merged_rule(&AgentKind::Pi, &Runtime::Native, Some(project.path())).unwrap();
-        assert!(norm_path(&pi.path).ends_with(".pi/APPEND_SYSTEM.md"));
+        let pi = read_merged_rule(&AgentKind::Pi, &Runtime::Native, home.path()).unwrap();
+        assert!(norm_path(&pi.path).ends_with(".pi/agent/AGENTS.md"));
     }
 
     fn norm_path(path: &str) -> String {
@@ -1263,4 +1218,3 @@ mod tests {
         );
     }
 }
-

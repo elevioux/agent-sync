@@ -70,11 +70,7 @@ export const api = {
     asset_id: string;
     enabled: boolean;
   }) => invoke<AppState>("toggle_asset", ipcArgs.toggleAsset(req)),
-  readMergedRule: (req: {
-    scope: "agent" | "project";
-    target_id: string;
-    agent_kind?: AgentKind;
-  }) =>
+  readMergedRule: (req: { scope: "agent"; target_id: string }) =>
     invoke<RuleFileView>("read_merged_rule", ipcArgs.readMergedRule(req)),
   listExternalAssets: (
     scope: "agent" | "project",

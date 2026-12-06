@@ -27,23 +27,9 @@ impl AgentAdapter for PiAdapter {
         Ok(base.join(skill_name))
     }
 
-    fn rule_target(
-        &self,
-        runtime: &Runtime,
-        project: Option<&Path>,
-        _rule_name: &str,
-        _source_is_dir: bool,
-    ) -> AppResult<PathBuf> {
-        // User instructions live in the agent directory. Project instructions use
-        // `.pi/APPEND_SYSTEM.md` so the repo-root AGENTS.md is left alone.
-        // https://docs.pi.dev/latest/configuration
-        Ok(match project {
-            Some(p) => p.join(".pi").join("APPEND_SYSTEM.md"),
-            None => agent_home(runtime)?
-                .join(".pi")
-                .join("agent")
-                .join("AGENTS.md"),
-        })
+    fn rule_target(&self, home: &Path) -> AppResult<PathBuf> {
+        // Global user instructions live in the agent directory.
+        Ok(home.join(".pi").join("agent").join("AGENTS.md"))
     }
 
     fn mcp_config_path(&self, runtime: &Runtime, project: Option<&Path>) -> AppResult<PathBuf> {

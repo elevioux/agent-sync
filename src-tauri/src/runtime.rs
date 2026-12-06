@@ -1,8 +1,8 @@
 use crate::error::{AppError, AppResult};
 use crate::models::Runtime;
-use crate::path_util::{ensure_parent, path_for_runtime};
 #[cfg(windows)]
 use crate::path_util::wsl_windows_path;
+use crate::path_util::{ensure_parent, path_for_runtime};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -82,9 +82,12 @@ fn probe_native(path: &Path) -> AppResult<LinkProbe> {
 }
 
 fn probe_wsl(distro: &str, path: &Path) -> AppResult<LinkProbe> {
-    let wsl_path = path_for_runtime(path, &Runtime::Wsl {
-        distro: distro.to_string(),
-    })?;
+    let wsl_path = path_for_runtime(
+        path,
+        &Runtime::Wsl {
+            distro: distro.to_string(),
+        },
+    )?;
     let script = format!(
         r#"p="{wsl_path}"; if [ ! -e "$p" ] && [ ! -L "$p" ]; then echo MISSING; elif [ -L "$p" ]; then echo SYMLINK; else echo OTHER; fi"#
     );
@@ -165,55 +168,6 @@ pub fn read_link_target(path: &Path, runtime: &Runtime) -> AppResult<Option<Stri
     }
 }
 
-/// Create or replace a managed symlink. Returns Ok(false) if skipped due to existing real file.
-pub fn apply_symlink(source: &Path, target: &Path, runtime: &Runtime) -> AppResult<bool> {
-    match probe_link(target, runtime)? {
-        LinkProbe::Other => return Ok(false),
-        LinkProbe::ManagedSymlink => remove_symlink(target, runtime)?,
-        LinkProbe::Missing => {}
-    }
-    match runtime {
-        Runtime::Native => {
-            ensure_parent(target)?;
-            create_native_symlink(source, target)?;
-        }
-        Runtime::Wsl { distro } => {
-            let src = path_for_runtime(source, runtime)?;
-            let dst = path_for_runtime(target, runtime)?;
-            let parent = Path::new(&dst)
-                .parent()
-                .map(|p| p.to_string_lossy().to_string())
-                .unwrap_or_else(|| ".".into());
-            let script = format!(
-                r#"mkdir -p "{parent}" && ln -sfn "{src}" "{dst}""#
-            );
-            wsl_exec(distro, &script)?;
-        }
-    }
-    Ok(true)
-}
-
-pub fn remove_symlink(target: &Path, runtime: &Runtime) -> AppResult<()> {
-    match runtime {
-        Runtime::Native => {
-            if !target.exists() && target.symlink_metadata().is_err() {
-                return Ok(());
-            }
-            let meta = target.symlink_metadata()?;
-            if meta.file_type().is_symlink() {
-                fs::remove_file(target).or_else(|_| fs::remove_dir(target))?;
-            }
-            Ok(())
-        }
-        Runtime::Wsl { distro } => {
-            let dst = path_for_runtime(target, runtime)?;
-            let script = format!(r#"if [ -L "{dst}" ]; then rm -f "{dst}"; fi"#);
-            wsl_exec(distro, &script)?;
-            Ok(())
-        }
-    }
-}
-
 /// Recursively copy a directory tree onto `target` (parent created as needed).
 /// Existing `target` must be removed by the caller first when replacing.
 pub fn copy_dir(source: &Path, target: &Path, runtime: &Runtime) -> AppResult<()> {
@@ -229,9 +183,7 @@ pub fn copy_dir(source: &Path, target: &Path, runtime: &Runtime) -> AppResult<()
                 .parent()
                 .map(|p| p.to_string_lossy().to_string())
                 .unwrap_or_else(|| ".".into());
-            let script = format!(
-                r#"mkdir -p "{parent}" && cp -a "{src}" "{dst}""#
-            );
+            let script = format!(r#"mkdir -p "{parent}" && cp -a "{src}" "{dst}""#);
             wsl_exec(distro, &script)?;
             Ok(())
         }
@@ -262,9 +214,8 @@ pub fn remove_path(path: &Path, runtime: &Runtime) -> AppResult<()> {
         }
         Runtime::Wsl { distro } => {
             let dst = path_for_runtime(path, runtime)?;
-            let script = format!(
-                r#"p="{dst}"; if [ -e "$p" ] || [ -L "$p" ]; then rm -rf "$p"; fi"#
-            );
+            let script =
+                format!(r#"p="{dst}"; if [ -e "$p" ] || [ -L "$p" ]; then rm -rf "$p"; fi"#);
             wsl_exec(distro, &script)?;
             Ok(())
         }
@@ -283,7 +234,10 @@ fn copy_dir_native(source: &Path, target: &Path) -> AppResult<()> {
             let link = fs::read_link(entry.path())?;
             #[cfg(windows)]
             {
-                if fs::metadata(entry.path()).map(|m| m.is_dir()).unwrap_or(false) {
+                if fs::metadata(entry.path())
+                    .map(|m| m.is_dir())
+                    .unwrap_or(false)
+                {
                     std::os::windows::fs::symlink_dir(&link, &to).map_err(map_symlink_err)?;
                 } else {
                     std::os::windows::fs::symlink_file(&link, &to).map_err(map_symlink_err)?;
@@ -298,24 +252,6 @@ fn copy_dir_native(source: &Path, target: &Path) -> AppResult<()> {
         }
     }
     Ok(())
-}
-
-fn create_native_symlink(source: &Path, target: &Path) -> AppResult<()> {
-    #[cfg(windows)]
-    {
-        let src_meta = fs::metadata(source)?;
-        if src_meta.is_dir() {
-            std::os::windows::fs::symlink_dir(source, target).map_err(map_symlink_err)?;
-        } else {
-            std::os::windows::fs::symlink_file(source, target).map_err(map_symlink_err)?;
-        }
-        Ok(())
-    }
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink(source, target)?;
-        Ok(())
-    }
 }
 
 #[cfg(windows)]
@@ -351,9 +287,7 @@ pub fn write_text_file(path: &Path, contents: &str, runtime: &Runtime) -> AppRes
                     .map(|p| p.to_string_lossy().to_string())
                     .unwrap_or_else(|| ".".into());
                 let b64 = base64_encode(contents.as_bytes());
-                let script = format!(
-                    r#"mkdir -p "{parent}" && echo {b64} | base64 -d > "{dst}""#
-                );
+                let script = format!(r#"mkdir -p "{parent}" && echo {b64} | base64 -d > "{dst}""#);
                 wsl_exec(distro, &script)?;
                 Ok(())
             }
@@ -441,7 +375,7 @@ pub fn resolve_home(runtime: &Runtime) -> AppResult<PathBuf> {
             let home = wsl_exec(distro, "echo -n $HOME")?.trim().to_string();
             // Represent as \\wsl$\distro\home\... for Windows-side PathBuf display/storage
             let unc = format!(
-                r"\\wsl$\{}\{}" ,
+                r"\\wsl$\{}\{}",
                 distro,
                 home.trim_start_matches('/').replace('/', r"\")
             );
@@ -554,17 +488,6 @@ mod tests {
     }
 
     #[test]
-    fn apply_symlink_skips_existing_real_dir() {
-        let dir = tempfile::tempdir().unwrap();
-        let source = dir.path().join("src");
-        let target = dir.path().join("dst");
-        fs::create_dir(&source).unwrap();
-        fs::create_dir(&target).unwrap();
-        let applied = apply_symlink(&source, &target, &Runtime::Native).unwrap();
-        assert!(!applied);
-    }
-
-    #[test]
     fn copy_dir_and_remove_path_native() {
         let dir = tempfile::tempdir().unwrap();
         let source = dir.path().join("src");
@@ -584,9 +507,13 @@ mod tests {
 
     #[test]
     fn wsl_script_base64_has_no_raw_dollar() {
-        let script = r#"p="/home/lin/.codex/skills"; echo "$p"; for f in "$p"/*; do echo "$f"; done"#;
+        let script =
+            r#"p="/home/lin/.codex/skills"; echo "$p"; for f in "$p"/*; do echo "$f"; done"#;
         let b64 = base64_encode(script.as_bytes());
-        assert!(!b64.contains('$'), "wrapper payload must not reintroduce $ for outer shell");
+        assert!(
+            !b64.contains('$'),
+            "wrapper payload must not reintroduce $ for outer shell"
+        );
         let wrapper = format!("printf '%s' '{b64}' | base64 -d | bash");
         assert!(!wrapper.contains("$p"));
     }
@@ -652,4 +579,3 @@ mod tests {
         assert!(!is_ignored_wsl_distro("Ubuntu"));
     }
 }
-

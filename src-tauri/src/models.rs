@@ -10,47 +10,11 @@ pub enum AgentKind {
     Pi,
 }
 
-impl AgentKind {
-    pub const ALL: [AgentKind; 4] = [
-        AgentKind::Cursor,
-        AgentKind::Claude,
-        AgentKind::Codex,
-        AgentKind::Pi,
-    ];
-
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            AgentKind::Cursor => "cursor",
-            AgentKind::Claude => "claude",
-            AgentKind::Codex => "codex",
-            AgentKind::Pi => "pi",
-        }
-    }
-
-    pub fn label(&self) -> &'static str {
-        match self {
-            AgentKind::Cursor => "Cursor",
-            AgentKind::Claude => "Claude Code",
-            AgentKind::Codex => "Codex",
-            AgentKind::Pi => "Pi",
-        }
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Runtime {
     Native,
     Wsl { distro: String },
-}
-
-impl Runtime {
-    pub fn label(&self) -> String {
-        match self {
-            Runtime::Native => "Native".to_string(),
-            Runtime::Wsl { distro } => format!("WSL · {distro}"),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -139,7 +103,12 @@ impl McpManifest {
     }
 
     pub fn transport_kind(&self) -> &str {
-        if let Some(t) = self.transport.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        if let Some(t) = self
+            .transport
+            .as_ref()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+        {
             return t;
         }
         if self.is_remote() {
@@ -242,4 +211,3 @@ mod tests {
         assert!(state.is_library_enabled("skill:x"));
     }
 }
-

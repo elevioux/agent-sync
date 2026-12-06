@@ -52,7 +52,6 @@ pub fn run() {
             commands::toggle_asset,
             commands::set_library_asset_enabled,
             commands::delete_library_asset,
-            commands::asset_destination,
             commands::read_merged_rule,
             commands::reorder_rules,
         ])

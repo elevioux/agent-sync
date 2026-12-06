@@ -11,6 +11,13 @@ describe("Agent Sync window", () => {
     await expect($("button=Library")).toBeDisplayed();
     await expect($("button=Agents")).toBeDisplayed();
     await expect($("button=Projects")).toBeDisplayed();
+    // Bootstrap renders the resolved repo path only after get_state succeeds.
+    // A blocked IPC/CSP call leaves the "~/.agent-sync" fallback here.
+    await browser.waitUntil(
+      async () => (await $(".repo-box .repo-path").getText()) !== "~/.agent-sync",
+      { timeout: 10000, timeoutMsg: "IPC bootstrap did not return state" },
+    );
+    expect(await $$(".error-banner")).toHaveLength(0);
   });
 
   it("keeps Add MCP open on a backdrop click and closes from the close button", async () => {
@@ -34,8 +41,9 @@ describe("Agent Sync window", () => {
 
   it("opens Agents and shows the read-only list", async () => {
     await $("button=Agents").click();
-    await expect($("h1=Agents")).toBeDisplayed();
-    await $("button=MCP").click();
+    // Heading is "Agents" with no configured agents, or the selected agent label.
+    await expect($(".main h1")).toBeDisplayed();
+    await $('[role="tab"]=MCP').click();
     await expect($("h2=Already on agent")).toBeDisplayed();
   });
 });

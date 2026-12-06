@@ -1,9 +1,7 @@
 //! Headless acceptance flows (no GUI). Caught by `cargo test` / `npm run check`.
 
 use crate::apply;
-use crate::import_asset::{
-    import_mcp_to, import_skill_to, save_mcp_to, save_rule_to,
-};
+use crate::import_asset::{import_mcp_to, import_skill_to, save_mcp_to, save_rule_to};
 use crate::models::{AgentKind, ApplyStatus, AssetInfo, AssetKind, McpManifest, Runtime};
 use crate::scan;
 use std::fs;
@@ -87,7 +85,10 @@ fn flow_import_scan_apply_skill_and_mcp() {
         skill_toggle.status,
         skill_toggle.message
     );
-    let applied_skill = project.join(".cursor").join("skills").join("incoming-skill");
+    let applied_skill = project
+        .join(".cursor")
+        .join("skills")
+        .join("incoming-skill");
     assert!(applied_skill.join("SKILL.md").is_file());
     let stamped = fs::read_to_string(applied_skill.join("SKILL.md")).unwrap();
     assert!(crate::frontmatter::has_agent_sync_marker(&stamped));
@@ -140,8 +141,5 @@ fn flow_agent_runtime_pairs_are_distinct() {
         distro: "Ubuntu".into(),
     };
     assert_ne!(native, wsl);
-    assert_ne!(
-        (AgentKind::Codex, native.clone()),
-        (AgentKind::Codex, wsl)
-    );
+    assert_ne!((AgentKind::Codex, native.clone()), (AgentKind::Codex, wsl));
 }

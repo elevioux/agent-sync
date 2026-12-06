@@ -1,8 +1,7 @@
-use crate::adapters::{adapter_for, AgentAdapter, McpConfigFormat};
+use crate::adapters::{adapter_for, agent_home, AgentAdapter, McpConfigFormat};
 use crate::codex_mcp;
 use crate::error::{AppError, AppResult};
 use crate::models::{AgentKind, AssetKind, Runtime};
-use crate::path_util;
 use crate::runtime::{self, LinkProbe};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -17,20 +16,26 @@ pub struct ExternalAsset {
 }
 
 /// List skill/mcp/rule entries present on an agent that are NOT managed by Agent Sync.
-pub fn list_external(
-    kind: &AgentKind,
-    runtime: &Runtime,
-    project: Option<&Path>,
-) -> AppResult<Vec<ExternalAsset>> {
+pub fn list_external(kind: &AgentKind, runtime: &Runtime) -> AppResult<Vec<ExternalAsset>> {
     let adapter = adapter_for(kind);
-    let repo = path_util::unified_repo_dir()?;
+    let home = agent_home(runtime)?;
     let mut out = Vec::new();
 
-    out.extend(scan_skills(adapter.as_ref(), runtime, project, false)?);
-    out.extend(scan_merged_rules_file(kind, adapter.as_ref(), runtime, project)?);
+    out.extend(scan_skills(adapter.as_ref(), runtime, None, false)?);
+    out.extend(scan_merged_rules_file(
+        kind,
+        adapter.as_ref(),
+        runtime,
+        &home,
+    )?);
     // Also surface other user files sitting beside the merge target (Cursor rules dir, etc.).
-    out.extend(scan_sibling_rule_files(kind, adapter.as_ref(), runtime, project, &repo)?);
-    out.extend(scan_mcp(adapter.as_ref(), runtime, project, false)?);
+    out.extend(scan_sibling_rule_files(
+        kind,
+        adapter.as_ref(),
+        runtime,
+        &home,
+    )?);
+    out.extend(scan_mcp(adapter.as_ref(), runtime, None, false)?);
 
     out.sort_by(|a, b| {
         a.kind
@@ -46,7 +51,12 @@ pub fn list_project_installed(kind: &AgentKind, project: &Path) -> AppResult<Vec
     let runtime = Runtime::Native;
     let adapter = adapter_for(kind);
     let mut out = Vec::new();
-    out.extend(scan_skills(adapter.as_ref(), &runtime, Some(project), true)?);
+    out.extend(scan_skills(
+        adapter.as_ref(),
+        &runtime,
+        Some(project),
+        true,
+    )?);
     out.extend(scan_mcp(adapter.as_ref(), &runtime, Some(project), true)?);
     for item in &mut out {
         item.detail = None;
@@ -120,12 +130,12 @@ fn scan_merged_rules_file(
     kind: &AgentKind,
     adapter: &dyn AgentAdapter,
     runtime: &Runtime,
-    project: Option<&Path>,
+    home: &Path,
 ) -> AppResult<Vec<ExternalAsset>> {
-    if *kind == AgentKind::Codex && project.is_none() {
+    if *kind == AgentKind::Codex {
         return Ok(vec![]);
     }
-    let path = adapter.rule_target(runtime, project, "_", false)?;
+    let path = adapter.rule_target(home)?;
     let label = path
         .file_name()
         .map(|s| s.to_string_lossy().to_string())
@@ -158,14 +168,13 @@ fn scan_sibling_rule_files(
     kind: &AgentKind,
     adapter: &dyn AgentAdapter,
     runtime: &Runtime,
-    project: Option<&Path>,
-    _repo: &Path,
+    home: &Path,
 ) -> AppResult<Vec<ExternalAsset>> {
     // Only Cursor keeps a rules directory with many sibling files besides AGENTS.mdc.
     if *kind != AgentKind::Cursor {
         return Ok(vec![]);
     }
-    let merge = adapter.rule_target(runtime, project, "_", false)?;
+    let merge = adapter.rule_target(home)?;
     let Some(dir) = merge.parent() else {
         return Ok(vec![]);
     };
@@ -243,10 +252,7 @@ fn scan_mcp_json(
         if managed && !include_managed {
             continue;
         }
-        let command = entry
-            .get("command")
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
+        let command = entry.get("command").and_then(|v| v.as_str()).unwrap_or("");
         let url = entry.get("url").and_then(|v| v.as_str()).unwrap_or("");
         let detail = if !url.is_empty() {
             format!("url: {url} · read-only")
@@ -353,7 +359,11 @@ url = "https://example.com/synced"
         let items = scan_mcp(adapter.as_ref(), &Runtime::Native, Some(&project), false).unwrap();
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].name, "manual");
-        assert!(items[0].detail.as_deref().unwrap_or("").contains("command: uv"));
+        assert!(items[0]
+            .detail
+            .as_deref()
+            .unwrap_or("")
+            .contains("command: uv"));
     }
 
     #[test]
@@ -373,33 +383,30 @@ url = "https://example.com/synced"
 
     #[test]
     fn scan_merged_rules_skips_managed_shows_user() {
-        let tmp = tempfile::tempdir().unwrap();
-        let project = tmp.path().join("proj");
-        let adapter = adapter_for(&AgentKind::Codex);
-        let path = adapter
-            .rule_target(&Runtime::Native, Some(&project), "_", false)
-            .unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let adapter = adapter_for(&AgentKind::Claude);
+        let path = adapter.rule_target(home.path()).unwrap();
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, "---\nagentSync: true\n---\n\n# managed\n").unwrap();
         let empty = scan_merged_rules_file(
-            &AgentKind::Codex,
+            &AgentKind::Claude,
             adapter.as_ref(),
             &Runtime::Native,
-            Some(&project),
+            home.path(),
         )
         .unwrap();
         assert!(empty.is_empty());
 
         fs::write(&path, "# user file\n").unwrap();
         let items = scan_merged_rules_file(
-            &AgentKind::Codex,
+            &AgentKind::Claude,
             adapter.as_ref(),
             &Runtime::Native,
-            Some(&project),
+            home.path(),
         )
         .unwrap();
         assert_eq!(items.len(), 1);
-        assert_eq!(items[0].name, "AGENTS.md");
+        assert_eq!(items[0].name, "CLAUDE.md");
     }
 
     #[test]
@@ -456,7 +463,7 @@ url = "https://example.com/synced"
         else {
             return;
         };
-        let items = list_external(&AgentKind::Codex, &Runtime::Wsl { distro }, None).unwrap();
+        let items = list_external(&AgentKind::Codex, &Runtime::Wsl { distro }).unwrap();
         assert!(
             items.iter().any(|a| {
                 a.kind == AssetKind::Skill && (a.name == "coding" || a.name == "xlsx")
@@ -465,10 +472,7 @@ url = "https://example.com/synced"
         );
         assert!(
             items.iter().any(|a| {
-                a.name == "coding"
-                    && a.detail
-                        .as_deref()
-                        .is_some_and(|d| d.contains("symlink →"))
+                a.name == "coding" && a.detail.as_deref().is_some_and(|d| d.contains("symlink →"))
             }),
             "coding skill should show symlink target, got: {items:?}"
         );

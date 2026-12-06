@@ -94,10 +94,7 @@ mod tests {
     #[test]
     fn converts_drive_path() {
         let p = PathBuf::from(r"C:\Agents\repo\skills\foo");
-        assert_eq!(
-            windows_to_wsl(&p).unwrap(),
-            "/mnt/c/Agents/repo/skills/foo"
-        );
+        assert_eq!(windows_to_wsl(&p).unwrap(), "/mnt/c/Agents/repo/skills/foo");
     }
 
     #[test]
@@ -147,10 +144,7 @@ mod tests {
     #[test]
     fn wsl_windows_path_keeps_unc_and_drive() {
         let unc = PathBuf::from(r"\\wsl$\Ubuntu-22.04\home\lin\.codex\config.toml");
-        assert_eq!(
-            wsl_windows_path(&unc, "Ubuntu-22.04").unwrap(),
-            unc
-        );
+        assert_eq!(wsl_windows_path(&unc, "Ubuntu-22.04").unwrap(), unc);
         let drive = PathBuf::from(r"C:\proj\.codex\config.toml");
         assert_eq!(wsl_windows_path(&drive, "Ubuntu").unwrap(), drive);
     }
@@ -175,7 +169,10 @@ mod tests {
     #[test]
     fn unified_repo_dir_is_under_home_dot_agent_sync() {
         let root = unified_repo_dir().unwrap();
-        assert_eq!(root.file_name().and_then(|s| s.to_str()), Some(".agent-sync"));
+        assert_eq!(
+            root.file_name().and_then(|s| s.to_str()),
+            Some(".agent-sync")
+        );
         assert!(root.join("skills").is_dir());
         assert!(root.join("rules").is_dir());
         assert!(root.join("mcp").is_dir());

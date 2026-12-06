@@ -40,6 +40,8 @@ function App() {
   });
   const [assets, setAssets] = useState<AssetInfo[]>([]);
   const [assetTab, setAssetTab] = useState<AssetKind>("skill");
+  const [projectAssetTab, setProjectAssetTab] =
+    useState<AssetKind>("skill");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [selectedAgentKey, setSelectedAgentKey] = useState("cursor:native");
@@ -170,7 +172,6 @@ function App() {
     projectAgentOptions.some((opt) => opt.kind === rememberedProjectKind)
       ? rememberedProjectKind
       : projectAgentOptions[0]?.kind) ?? null;
-  const projectAssetTab: AssetKind = assetTab === "rule" ? "skill" : assetTab;
   // Identity only. Toggle updates replace the agent object but must not refetch:
   // refetch sets loading and unmounts the list, which jumps scroll to the top.
   const refreshExternal = useCallback(async () => {
@@ -755,19 +756,22 @@ function App() {
                     className="btn"
                     onClick={() => {
                       const removedId = selectedAgent.id;
-                      void api.removeAgent(removedId).then((next) => {
-                        setState(next);
-                        const removed = next.agents.every(
-                          (agent) => agent.id !== removedId,
-                        );
-                        if (!removed) return;
-                        const fallback = next.agents[0];
-                        if (fallback) {
-                          setSelectedAgentKey(
-                            targetOptionKey(fallback.kind, fallback.runtime),
+                      void api
+                        .removeAgent(removedId)
+                        .then((next) => {
+                          setState(next);
+                          const removed = next.agents.every(
+                            (agent) => agent.id !== removedId,
                           );
-                        }
-                      });
+                          if (!removed) return;
+                          const fallback = next.agents[0];
+                          if (fallback) {
+                            setSelectedAgentKey(
+                              targetOptionKey(fallback.kind, fallback.runtime),
+                            );
+                          }
+                        })
+                        .catch((e) => setError(String(e)));
                     }}
                   >
                     Remove
@@ -810,7 +814,6 @@ function App() {
                       busy={busy}
                       agentKind={selectedAgent.kind}
                       assetKind={assetTab}
-                      scope="agent"
                       libraryEnabled={state.library_enabled}
                       ruleOrder={state.rule_order}
                       onToggle={onToggleAgent}
@@ -863,6 +866,7 @@ function App() {
                                 next.projects[0]?.id ?? null,
                               );
                             })
+                            .catch((e) => setError(String(e)))
                         }
                       >
                         Remove
@@ -893,7 +897,7 @@ function App() {
                         <AssetKindTabs
                           value={projectAssetTab}
                           kinds={["skill", "mcp"]}
-                          onChange={setAssetTab}
+                          onChange={setProjectAssetTab}
                         />
                         {externalError && (
                           <p className="error-banner">{externalError}</p>
@@ -903,7 +907,12 @@ function App() {
                             .filter((item) => item.kind === projectAssetTab)
                             .map((item) => (
                               <li key={`${item.kind}:${item.name}`} className="toggle-row">
-                                <div className="name">{item.name}</div>
+                                <div>
+                                  <div className="name">{item.name}</div>
+                                  <div className="meta repo-path" title={item.path}>
+                                    {item.path}
+                                  </div>
+                                </div>
                               </li>
                             ))}
                           {externalAssets.filter((item) => item.kind === projectAssetTab)
@@ -1130,7 +1139,6 @@ function TogglePanel({
   busy,
   agentKind,
   assetKind,
-  scope,
   libraryEnabled,
   ruleOrder,
   onToggle,
@@ -1141,7 +1149,6 @@ function TogglePanel({
   busy: boolean;
   agentKind: AgentKind;
   assetKind: AssetKind;
-  scope: "agent" | "project";
   libraryEnabled?: Record<string, boolean> | null;
   ruleOrder?: string[] | null;
   onToggle: (assetId: string, enabled: boolean) => void;
@@ -1159,12 +1166,12 @@ function TogglePanel({
   );
   const showCopyAssembled = agentKind === "cursor" && assetKind === "rule";
   const viewLabel =
-    assetKind === "rule" ? ruleViewLabel(agentKind, scope) : null;
+    assetKind === "rule" ? ruleViewLabel(agentKind) : null;
 
   useEffect(() => {
     setRuleFile(null);
     setRuleFileError(null);
-  }, [agentKind, scope]);
+  }, [agentKind]);
 
   async function openRuleFile() {
     if (!loadRuleFile) return;
@@ -1859,6 +1866,7 @@ function McpDialog({
                   <span>Bearer token</span>
                   <input
                     className="text-input"
+                    type="password"
                     value={bearerToken}
                     onChange={(e) => setBearerToken(e.target.value)}
                     placeholder="paste token (Bearer prefix optional)"

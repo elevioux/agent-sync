@@ -43,9 +43,8 @@ describe("IPC arg contract", () => {
         enabled: true,
       }),
       ipcArgs.readMergedRule({
-        scope: "project",
-        target_id: "p1",
-        agent_kind: "pi",
+        scope: "agent",
+        target_id: "a1",
       }),
       ipcArgs.listExternalAssets("agent", "a1"),
       ipcArgs.listExternalAssets("project", "p1", "codex"),

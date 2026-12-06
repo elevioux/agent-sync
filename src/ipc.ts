@@ -51,14 +51,9 @@ export const ipcArgs = {
       enabled: req.enabled,
     },
   }),
-  readMergedRule: (req: {
-    scope: "agent" | "project";
-    target_id: string;
-    agent_kind?: AgentKind;
-  }) => ({
+  readMergedRule: (req: { scope: "agent"; target_id: string }) => ({
     scope: req.scope,
     target_id: req.target_id,
-    agent_kind: req.agent_kind ?? null,
   }),
   listExternalAssets: (
     scope: "agent" | "project",

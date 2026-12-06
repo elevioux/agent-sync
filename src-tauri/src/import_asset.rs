@@ -29,7 +29,10 @@ pub fn import_skill_to(repo: &Path, source: &Path, replace: bool) -> AppResult<P
         .find(|asset| asset.kind == AssetKind::Skill && asset.name == name)
     {
         if !replace {
-            return Err(AppError::msg(catalog::exists_message(AssetKind::Skill, &name)));
+            return Err(AppError::msg(catalog::exists_message(
+                AssetKind::Skill,
+                &name,
+            )));
         }
         let dest = repo.join(&existing.path);
         clear_path(&dest)?;
@@ -104,7 +107,8 @@ fn resolve_skill_source(source: &Path) -> AppResult<(String, PathBuf)> {
 
         if lower == "skill.md" {
             if let Some(parent) = source.parent() {
-                if let Some(parent_name) = parent.file_name().map(|s| s.to_string_lossy().to_string())
+                if let Some(parent_name) =
+                    parent.file_name().map(|s| s.to_string_lossy().to_string())
                 {
                     if sanitize_name(&parent_name).is_ok() {
                         return Ok((sanitize_name(&parent_name)?, parent.to_path_buf()));
@@ -166,7 +170,10 @@ pub fn import_mcp_to(repo: &Path, source: &Path, replace: bool) -> AppResult<Pat
             .iter()
             .any(|asset| asset.kind == AssetKind::Mcp && asset.name == name);
         if exists && !replace {
-            return Err(AppError::msg(catalog::exists_message(AssetKind::Mcp, &name)));
+            return Err(AppError::msg(catalog::exists_message(
+                AssetKind::Mcp,
+                &name,
+            )));
         }
     }
     let mut written = None;
@@ -178,8 +185,8 @@ pub fn import_mcp_to(repo: &Path, source: &Path, replace: bool) -> AppResult<Pat
 
 /// Claude `.mcp.json` / user `mcpServers`: the object key is the server name.
 fn claude_mcp_manifests(raw: &str) -> AppResult<Vec<McpManifest>> {
-    let value: Value = serde_json::from_str(raw)
-        .map_err(|e| AppError::msg(format!("Invalid MCP JSON: {e}")))?;
+    let value: Value =
+        serde_json::from_str(raw).map_err(|e| AppError::msg(format!("Invalid MCP JSON: {e}")))?;
     let servers = value
         .get("mcpServers")
         .and_then(|v| v.as_object())
@@ -276,15 +283,11 @@ pub fn prepare_mcp_manifest(manifest: &McpManifest) -> AppResult<McpManifest> {
     if remote {
         let url = manifest.url.as_ref().map(|u| u.trim()).unwrap_or("");
         if !(url.starts_with("http://") || url.starts_with("https://")) {
-            return Err(AppError::msg(
-                "MCP url must start with http:// or https://",
-            ));
+            return Err(AppError::msg("MCP url must start with http:// or https://"));
         }
         let transport = manifest.transport_kind();
         if transport != "http" && transport != "sse" {
-            return Err(AppError::msg(
-                "Remote MCP transport must be http or sse",
-            ));
+            return Err(AppError::msg("Remote MCP transport must be http or sse"));
         }
     } else if !has_command {
         return Err(AppError::msg(
@@ -450,7 +453,10 @@ pub fn save_rule_to(repo: &Path, name: &str, content: &str, replace: bool) -> Ap
         .find(|asset| asset.kind == AssetKind::Rule && asset.name == name)
     {
         if !replace {
-            return Err(AppError::msg(catalog::exists_message(AssetKind::Rule, &name)));
+            return Err(AppError::msg(catalog::exists_message(
+                AssetKind::Rule,
+                &name,
+            )));
         }
         let dest = repo.join(&existing.path);
         replace_rule_file(&dest, content)?;
@@ -628,8 +634,7 @@ mod tests {
         let dest = save_mcp_to(repo, &manifest, false).unwrap();
         assert_eq!(dest, mcp_file(repo, "demo"));
         assert!(dest.exists());
-        let saved: McpManifest =
-            serde_json::from_str(&fs::read_to_string(&dest).unwrap()).unwrap();
+        let saved: McpManifest = serde_json::from_str(&fs::read_to_string(&dest).unwrap()).unwrap();
         assert_eq!(saved.transport.as_deref(), Some("stdio"));
 
         let err = save_mcp_to(repo, &manifest, false).unwrap_err();
@@ -736,13 +741,9 @@ mod tests {
             false,
         )
         .unwrap();
-        let saved: McpManifest =
-            serde_json::from_str(&fs::read_to_string(dest).unwrap()).unwrap();
+        let saved: McpManifest = serde_json::from_str(&fs::read_to_string(dest).unwrap()).unwrap();
         assert_eq!(saved.transport.as_deref(), Some("http"));
-        assert_eq!(
-            saved.url.as_deref(),
-            Some("https://mcp.example.com/mcp")
-        );
+        assert_eq!(saved.url.as_deref(), Some("https://mcp.example.com/mcp"));
         assert!(saved.command.is_none());
         assert_eq!(
             saved.headers.get("Authorization").map(String::as_str),
@@ -790,8 +791,7 @@ mod tests {
             false,
         )
         .unwrap();
-        let saved: McpManifest =
-            serde_json::from_str(&fs::read_to_string(dest).unwrap()).unwrap();
+        let saved: McpManifest = serde_json::from_str(&fs::read_to_string(dest).unwrap()).unwrap();
         assert_eq!(saved.auth_type.as_deref(), Some("bearer"));
         assert_eq!(
             saved.headers.get("Authorization").map(String::as_str),
@@ -847,6 +847,9 @@ mod tests {
 
         let empty = staging.path().join("empty");
         fs::create_dir_all(&empty).unwrap();
-        assert!(read_skill_md(&empty).unwrap_err().to_string().contains("SKILL.md"));
+        assert!(read_skill_md(&empty)
+            .unwrap_err()
+            .to_string()
+            .contains("SKILL.md"));
     }
 }

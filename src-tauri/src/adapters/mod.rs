@@ -4,7 +4,7 @@ mod cursor;
 mod pi;
 
 use crate::error::AppResult;
-use crate::models::{AgentKind, AssetKind, Runtime};
+use crate::models::{AgentKind, Runtime};
 use crate::runtime;
 use std::path::{Path, PathBuf};
 
@@ -31,33 +31,13 @@ pub trait AgentAdapter {
         skill_name: &str,
     ) -> AppResult<PathBuf>;
 
-    fn rule_target(
-        &self,
-        runtime: &Runtime,
-        project: Option<&Path>,
-        rule_name: &str,
-        source_is_dir: bool,
-    ) -> AppResult<PathBuf>;
+    /// Agent-global merged rules file. Projects do not take rules.
+    fn rule_target(&self, home: &Path) -> AppResult<PathBuf>;
 
     fn mcp_config_path(&self, runtime: &Runtime, project: Option<&Path>) -> AppResult<PathBuf>;
 
     fn mcp_format(&self) -> McpConfigFormat {
         McpConfigFormat::JsonMcpServers
-    }
-
-    fn destination_hint(
-        &self,
-        _kind: &AssetKind,
-        runtime: &Runtime,
-        project: Option<&Path>,
-    ) -> String {
-        let scope = if project.is_some() { "project" } else { "global" };
-        format!(
-            "{} · {} · {}",
-            self.kind().label(),
-            scope,
-            runtime.label()
-        )
     }
 }
 
@@ -78,12 +58,13 @@ pub fn agent_home(runtime: &Runtime) -> AppResult<PathBuf> {
 mod tests {
     use super::*;
     use crate::models::Runtime;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     #[test]
-    fn cursor_project_skill_and_merged_rules_path() {
+    fn cursor_project_skill_and_agent_home_rules() {
         let adapter = CursorAdapter;
         let project = PathBuf::from(r"C:\Projects\demo");
+        let home = PathBuf::from(r"C:\Users\demo");
         let runtime = Runtime::Native;
         let skill = adapter
             .skill_target(&runtime, Some(&project), "hello-skill")
@@ -93,12 +74,9 @@ mod tests {
             project.join(".cursor").join("skills").join("hello-skill")
         );
 
-        let rule_file = adapter
-            .rule_target(&runtime, Some(&project), "any", false)
-            .unwrap();
         assert_eq!(
-            rule_file,
-            project.join(".cursor").join("rules").join("AGENTS.mdc")
+            adapter.rule_target(&home).unwrap(),
+            home.join(".cursor").join("rules").join("AGENTS.mdc")
         );
 
         let mcp = adapter.mcp_config_path(&runtime, Some(&project)).unwrap();
@@ -106,55 +84,39 @@ mod tests {
     }
 
     #[test]
-    fn codex_mcp_uses_config_toml() {
+    fn codex_mcp_uses_config_toml_and_has_no_rule_file() {
         let adapter = CodexAdapter;
-        let path = adapter
-            .mcp_config_path(&Runtime::Native, None)
-            .unwrap();
+        let path = adapter.mcp_config_path(&Runtime::Native, None).unwrap();
         assert!(path.ends_with(std::path::Path::new(".codex").join("config.toml")));
         assert_eq!(adapter.mcp_format(), McpConfigFormat::CodexToml);
+        assert!(adapter.rule_target(Path::new("/tmp/home")).is_err());
     }
 
     #[test]
-    fn claude_project_merged_claude_md_under_dot_claude() {
-        let adapter = ClaudeAdapter;
-        let project = PathBuf::from("/tmp/demo");
-        let path = adapter
-            .rule_target(&Runtime::Native, Some(&project), "any", false)
-            .unwrap();
-        assert_eq!(path, project.join(".claude").join("CLAUDE.md"));
+    fn claude_rule_target_lives_under_home() {
+        let home = PathBuf::from("/tmp/home");
+        assert_eq!(
+            ClaudeAdapter.rule_target(&home).unwrap(),
+            home.join(".claude").join("CLAUDE.md")
+        );
     }
 
     #[test]
-    fn pi_uses_agent_dir_and_project_dot_pi() {
+    fn pi_project_skills_and_mcp_plus_global_rules() {
         let adapter = PiAdapter;
         let project = PathBuf::from(r"C:\Projects\demo");
+        let home = PathBuf::from(r"C:\Users\demo");
         let runtime = Runtime::Native;
         let skill = adapter
             .skill_target(&runtime, Some(&project), "pdf-tools")
             .unwrap();
         assert_eq!(skill, project.join(".pi").join("skills").join("pdf-tools"));
-        let rule = adapter
-            .rule_target(&runtime, Some(&project), "any", false)
-            .unwrap();
-        assert_eq!(rule, project.join(".pi").join("APPEND_SYSTEM.md"));
+        assert_eq!(
+            adapter.rule_target(&home).unwrap(),
+            home.join(".pi").join("agent").join("AGENTS.md")
+        );
         let mcp = adapter.mcp_config_path(&runtime, Some(&project)).unwrap();
         assert_eq!(mcp, project.join(".pi").join("mcp.json"));
         assert_eq!(adapter.mcp_format(), McpConfigFormat::JsonMcpServers);
     }
-
-    #[test]
-    fn codex_project_rules_merge_into_codex_agents_md() {
-        let adapter = CodexAdapter;
-        let project = PathBuf::from("/tmp/demo");
-        let path = adapter
-            .rule_target(&Runtime::Native, Some(&project), "any-rule", false)
-            .unwrap();
-        assert_eq!(path, project.join(".codex").join("AGENTS.md"));
-        let mcp = adapter
-            .mcp_config_path(&Runtime::Native, Some(&project))
-            .unwrap();
-        assert_eq!(mcp, project.join(".codex").join("config.toml"));
-    }
 }
-

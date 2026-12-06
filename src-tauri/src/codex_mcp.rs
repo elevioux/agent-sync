@@ -6,7 +6,7 @@ use crate::error::{AppError, AppResult};
 use crate::models::McpManifest;
 use crate::runtime;
 use std::path::Path;
-use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, Value, value};
+use toml_edit::{value, Array, DocumentMut, InlineTable, Item, Table, Value};
 
 pub const MANAGED_PREFIX: &str = "# agent-sync: managed\n";
 
@@ -17,7 +17,10 @@ pub struct CodexMcpEntry {
     pub managed: bool,
 }
 
-pub fn list_entries(path: &Path, runtime: &crate::models::Runtime) -> AppResult<Vec<CodexMcpEntry>> {
+pub fn list_entries(
+    path: &Path,
+    runtime: &crate::models::Runtime,
+) -> AppResult<Vec<CodexMcpEntry>> {
     let Some(raw) = runtime::read_text_file(path, runtime)? else {
         return Ok(vec![]);
     };
@@ -133,11 +136,7 @@ pub fn upsert_entry(
     write_doc(path, runtime, &doc)
 }
 
-pub fn key_blocked(
-    path: &Path,
-    runtime: &crate::models::Runtime,
-    name: &str,
-) -> AppResult<()> {
+pub fn key_blocked(path: &Path, runtime: &crate::models::Runtime, name: &str) -> AppResult<()> {
     let Some(raw) = runtime::read_text_file(path, runtime)? else {
         return Ok(());
     };
@@ -162,11 +161,7 @@ pub fn key_blocked(
     Ok(())
 }
 
-pub fn drop_managed(
-    path: &Path,
-    runtime: &crate::models::Runtime,
-    name: &str,
-) -> AppResult<()> {
+pub fn drop_managed(path: &Path, runtime: &crate::models::Runtime, name: &str) -> AppResult<()> {
     let Some(raw) = runtime::read_text_file(path, runtime)? else {
         return Ok(());
     };
@@ -190,11 +185,7 @@ pub fn drop_managed(
     write_doc(path, runtime, &doc)
 }
 
-pub fn remove_entry(
-    path: &Path,
-    runtime: &crate::models::Runtime,
-    name: &str,
-) -> AppResult<()> {
+pub fn remove_entry(path: &Path, runtime: &crate::models::Runtime, name: &str) -> AppResult<()> {
     let Some(raw) = runtime::read_text_file(path, runtime)? else {
         return Ok(());
     };

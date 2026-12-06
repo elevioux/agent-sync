@@ -608,6 +608,17 @@ describe("App user flows (component)", () => {
     expect(screen.getByRole("button", { name: "Cursor (WSL)" })).toBeInTheDocument();
   });
 
+  it("shows an error when removing an agent fails", async () => {
+    apiMock.seedAgents();
+    apiMock.removeAgent.mockRejectedValueOnce("cannot remove agent");
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByRole("heading", { name: "Library" });
+    await user.click(screen.getByRole("button", { name: "Cursor" }));
+    await user.click(screen.getByRole("button", { name: "Remove" }));
+    expect(await screen.findByText("cannot remove agent")).toBeInTheDocument();
+  });
+
   it("remembers the agent last chosen on each project", async () => {
     apiMock.seedAgents();
     apiMock.seedProjects([

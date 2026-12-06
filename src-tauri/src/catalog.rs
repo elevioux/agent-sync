@@ -85,9 +85,11 @@ pub fn clear_legacy_ids(repo: &Path) -> AppResult<()> {
 
 pub fn insert(repo: &Path, entry: CatalogEntry) -> AppResult<()> {
     let (mut catalog, _) = ensure(repo)?;
-    if catalog.assets.iter().any(|asset| {
-        asset.id == entry.id || (asset.kind == entry.kind && asset.name == entry.name)
-    }) {
+    if catalog
+        .assets
+        .iter()
+        .any(|asset| asset.id == entry.id || (asset.kind == entry.kind && asset.name == entry.name))
+    {
         return Err(AppError::msg(exists_message(entry.kind, &entry.name)));
     }
     catalog.assets.push(entry);
@@ -167,12 +169,7 @@ fn remap_project(project: &mut ProjectTarget, legacy: &HashMap<String, String>) 
 
 fn remap_map<T>(map: HashMap<String, T>, legacy: &HashMap<String, String>) -> HashMap<String, T> {
     map.into_iter()
-        .map(|(key, value)| {
-            (
-                legacy.get(&key).cloned().unwrap_or(key),
-                value,
-            )
-        })
+        .map(|(key, value)| (legacy.get(&key).cloned().unwrap_or(key), value))
         .collect()
 }
 
