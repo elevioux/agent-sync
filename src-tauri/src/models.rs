@@ -17,6 +17,12 @@ pub enum Runtime {
     Wsl { distro: String },
 }
 
+impl Default for Runtime {
+    fn default() -> Self {
+        Runtime::Native
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum AssetKind {
@@ -40,6 +46,22 @@ pub struct AssetToggle {
     pub status: ApplyStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// Locale-independent reason code; the UI renders it in the user's language.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+}
+
+/// Stable reason codes attached to [`AssetToggle::code`].
+///
+/// Keep these values in sync with `src/i18n/messages.ts` (`statusCode.*`).
+pub mod status_code {
+    pub const CODEX_NO_RULES_FILE: &str = "codex_no_rules_file";
+    pub const RULES_FILE_USER_OWNED: &str = "rules_file_user_owned";
+    pub const SKILL_TARGET_UNMANAGED: &str = "skill_target_unmanaged";
+    pub const MCP_TARGET_UNMANAGED: &str = "mcp_target_unmanaged";
+    pub const MCP_AUTH_FOLLOWUP: &str = "mcp_auth_followup";
+    pub const PROJECT_MISSING: &str = "project_missing";
+    pub const WSL_MNT_SLOW: &str = "wsl_mnt_slow";
 }
 
 impl Default for AssetToggle {
@@ -48,6 +70,7 @@ impl Default for AssetToggle {
             enabled: false,
             status: ApplyStatus::Off,
             message: None,
+            code: None,
         }
     }
 }
@@ -138,6 +161,8 @@ pub struct ProjectAgentBinding {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectTarget {
     pub id: String,
+    #[serde(default)]
+    pub runtime: Runtime,
     pub path: String,
     pub name: String,
     #[serde(default)]
@@ -198,6 +223,14 @@ mod tests {
         assert_eq!(json, r#""claude""#);
         let back: AgentKind = serde_json::from_str(r#""cursor""#).unwrap();
         assert_eq!(back, AgentKind::Cursor);
+    }
+
+    #[test]
+    fn project_without_runtime_defaults_to_native() {
+        let project: ProjectTarget =
+            serde_json::from_str(r#"{"id":"p1","path":"C:/work","name":"work"}"#).unwrap();
+        assert_eq!(project.runtime, Runtime::Native);
+        assert!(project.agents.is_empty());
     }
 
     #[test]

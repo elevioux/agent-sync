@@ -66,6 +66,56 @@ pub fn wsl_windows_path(path: &Path, distro: &str) -> AppResult<PathBuf> {
     )))
 }
 
+/// Infer the project runtime from a path returned by the Windows folder picker.
+/// WSL folders come back as `\\wsl$\<distro>\...` or `\\wsl.localhost\<distro>\...`.
+pub fn parse_project_path(raw: &str) -> AppResult<(Runtime, String)> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Err(AppError::msg("Project path is empty"));
+    }
+
+    let normalized = raw.replace('\\', "/");
+    let normalized = if let Some(rest) = normalized.strip_prefix("//?/UNC/") {
+        format!("//{rest}")
+    } else if let Some(rest) = normalized.strip_prefix("//?/") {
+        rest.to_string()
+    } else {
+        normalized
+    };
+
+    if let Some(rest) = normalized
+        .strip_prefix("//wsl$/")
+        .or_else(|| normalized.strip_prefix("//wsl.localhost/"))
+    {
+        let mut parts = rest.splitn(2, '/');
+        let distro = parts.next().unwrap_or("").trim();
+        if distro.is_empty() {
+            return Err(AppError::msg("WSL path is missing a distro name"));
+        }
+        let tail = parts.next().unwrap_or("");
+        let linux = format!("/{}", tail.trim_start_matches('/'));
+        return Ok((
+            Runtime::Wsl {
+                distro: distro.to_string(),
+            },
+            linux,
+        ));
+    }
+
+    if cfg!(windows) && normalized.starts_with('/') && !normalized.starts_with("//") {
+        return Err(AppError::msg(
+            "A Linux path cannot identify the WSL distro. Select the folder through \\\\wsl$\\<distro>\\... instead.",
+        ));
+    }
+
+    let native = if cfg!(windows) {
+        normalized.replace('/', "\\")
+    } else {
+        normalized
+    };
+    Ok((Runtime::Native, native))
+}
+
 pub fn ensure_parent(path: &Path) -> AppResult<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -113,6 +163,41 @@ mod tests {
     fn keeps_absolute_unix_path() {
         let p = PathBuf::from("/home/lin/project");
         assert_eq!(windows_to_wsl(&p).unwrap(), "/home/lin/project");
+    }
+
+    #[test]
+    fn parses_native_and_network_paths() {
+        let (runtime, path) = parse_project_path(r"C:\Projects\demo").unwrap();
+        assert_eq!(runtime, Runtime::Native);
+        assert_eq!(path, r"C:\Projects\demo");
+
+        let (runtime, path) = parse_project_path(r"\\server\share\demo").unwrap();
+        assert_eq!(runtime, Runtime::Native);
+        assert_eq!(path, r"\\server\share\demo");
+    }
+
+    #[test]
+    fn parses_wsl_unc_paths() {
+        for raw in [
+            r"\\wsl$\Ubuntu\home\lin\proj",
+            r"\\wsl.localhost\Ubuntu\home\lin\proj",
+            r"\\?\UNC\wsl.localhost\Ubuntu\home\lin\proj",
+        ] {
+            let (runtime, path) = parse_project_path(raw).unwrap();
+            assert_eq!(
+                runtime,
+                Runtime::Wsl {
+                    distro: "Ubuntu".into()
+                }
+            );
+            assert_eq!(path, "/home/lin/proj");
+        }
+    }
+
+    #[test]
+    fn rejects_plain_linux_path_without_distro() {
+        let err = parse_project_path("/home/lin/proj").unwrap_err();
+        assert!(err.to_string().contains("cannot identify the WSL distro"));
     }
 
     #[test]

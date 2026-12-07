@@ -1,11 +1,13 @@
 # Agent Sync
 
-Desktop app to manage a unified skill / MCP / rule repo and apply assets to Cursor, Claude Code, Codex, and Pi. Assets are written to each agent's global config, and skills/MCP can also be enabled per project without touching the global toggles; rules stay agent-global only. Windows supports WSL runtimes.
+Desktop app to manage a unified skill / MCP / rule repo and apply assets to Cursor, Claude Code, Codex, and Pi. Assets are written to each agent's global config, and skills/MCP can also be enabled per project without touching the global toggles; rules stay agent-global only. Projects inherit their runtime from the selected folder: Windows paths are native, `\\wsl$\<distro>\...` / `\\wsl.localhost\<distro>\...` paths are WSL. When the matching global agent already has an asset enabled, the project row is read-only and shown as `On globally`. Windows supports WSL runtimes.
 
 ## Stack
 
 - Tauri 2 + Rust backend
-- React + TypeScript UI
+- React 19 + TypeScript UI
+- Tailwind CSS v4 over a token layer (`src/styles/tokens.css`), Radix primitives, lucide icons
+- UI copy is bilingual (Chinese / English) with a switchable locale and light/dark/system themes (both persisted in `localStorage`)
 
 ## Develop
 

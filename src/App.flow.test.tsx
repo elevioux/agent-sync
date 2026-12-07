@@ -1,8 +1,14 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { AgentKind, AppState, AssetInfo, ProjectTarget } from "./types";
-import { buildAgentRuntimeOptions } from "./types";
+import type {
+  AgentKind,
+  AppState,
+  AssetInfo,
+  ProjectTarget,
+  Runtime,
+} from "./types";
+import { buildAgentRuntimeOptions, runtimeKey } from "./types";
 
 type ApiMock = {
   getPlatform: ReturnType<typeof vi.fn>;
@@ -26,7 +32,14 @@ type ApiMock = {
   listExternalAssets: ReturnType<typeof vi.fn>;
   readMergedRule: ReturnType<typeof vi.fn>;
   seedAssets: (next: AssetInfo[]) => void;
-  seedAgents: () => void;
+  seedAgents: (runtime?: Runtime) => void;
+  seedAgentToggle: (
+    kind: AgentKind,
+    runtime: Runtime,
+    assetId: string,
+    enabled: boolean,
+    code?: string,
+  ) => void;
   seedProjects: (projects: ProjectTarget[]) => void;
   reset: () => void;
 };
@@ -241,8 +254,33 @@ const apiMock: ApiMock = vi.hoisted(() => {
     seedAssets: (next: AssetInfo[]) => {
       assets = structuredClone(next);
     },
-    seedAgents: () => {
+    seedAgents: (runtime?: Runtime) => {
       ensureAgents(state);
+      if (runtime) {
+        state.agents = state.agents.filter(
+          (agent) => runtimeKey(agent.runtime) === runtimeKey(runtime),
+        );
+      }
+    },
+    seedAgentToggle: (
+      kind: AgentKind,
+      runtime: Runtime,
+      assetId: string,
+      enabled: boolean,
+      code?: string,
+    ) => {
+      const agent = state.agents.find(
+        (item) =>
+          item.kind === kind && runtimeKey(item.runtime) === runtimeKey(runtime),
+      );
+      if (agent) {
+        agent.toggles[assetId] = {
+          enabled,
+          status: code ? "skipped" : enabled ? "on" : "off",
+          message: code ? "Target already exists without Agent Sync marker" : null,
+          code: code ?? null,
+        };
+      }
     },
     seedProjects: (projects: ProjectTarget[]) => {
       state.projects = structuredClone(projects);
@@ -300,7 +338,7 @@ describe("App user flows (component)", () => {
     expect(
       await screen.findByRole("heading", { name: "Library" }),
     ).toBeInTheDocument();
-    expect(screen.getByText("Fixed at ~/.agent-sync")).toBeInTheDocument();
+    expect(screen.getByText("C:\\Users\\lin\\.agent-sync")).toBeInTheDocument();
     expect(screen.getByText(/No skills yet/i)).toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: "Import skills" }),
@@ -323,8 +361,8 @@ describe("App user flows (component)", () => {
       );
     });
 
-    expect(await screen.findByText("hello-skill")).toBeInTheDocument();
-    expect(await screen.findByText(/Imported 1/)).toBeInTheDocument();
+    expect((await screen.findAllByText("hello-skill")).length).toBeGreaterThan(0);
+    expect(await screen.findByText(/Added 1/)).toBeInTheDocument();
   });
 
   it("imports multiple skill folders and summarizes the result", async () => {
@@ -348,7 +386,7 @@ describe("App user flows (component)", () => {
       "C:\\skills\\two",
       false,
     );
-    expect(await screen.findByText(/Imported 2/)).toBeInTheDocument();
+    expect(await screen.findByText(/Added 2/)).toBeInTheDocument();
   });
 
   it("asks before replacing a conflicting skill in a batch", async () => {
@@ -370,7 +408,7 @@ describe("App user flows (component)", () => {
       "C:\\skills\\one",
       true,
     );
-    expect(await screen.findByText(/Imported 1/)).toBeInTheDocument();
+    expect(await screen.findByText(/Added 1/)).toBeInTheDocument();
   });
 
   it("skips a conflicting skill when replace is declined", async () => {
@@ -428,22 +466,21 @@ describe("App user flows (component)", () => {
     render(<App />);
     await screen.findByRole("heading", { name: "Library" });
 
-    await user.click(screen.getByRole("button", { name: "MCP" }));
+    await user.click(screen.getByRole("tab", { name: "MCP" }));
     await user.click(screen.getByRole("button", { name: "Add MCP" }));
     const dialog = await screen.findByRole("dialog");
     expect(
       within(dialog).queryByPlaceholderText("https://mcp.example.com/mcp"),
     ).not.toBeInTheDocument();
-    expect(within(dialog).queryByLabelText("Auth type")).not.toBeInTheDocument();
     expect(
-      within(dialog).queryByRole("option", { name: "authorization bearer" }),
+      within(dialog).queryByRole("radio", { name: "Bearer token" }),
     ).not.toBeInTheDocument();
     await user.type(within(dialog).getByPlaceholderText("context7"), "demo-mcp");
     const command = within(dialog).getByPlaceholderText("npx");
     await user.clear(command);
     await user.type(command, "echo");
     await user.type(
-      within(dialog).getByLabelText(/Env \(optional/),
+      within(dialog).getByLabelText(/^Env/),
       "API_KEY=secret\nDEBUG=1",
     );
     await user.click(within(dialog).getByRole("button", { name: "Add" }));
@@ -475,7 +512,7 @@ describe("App user flows (component)", () => {
     ]);
     render(<App />);
     await screen.findByRole("heading", { name: "Library" });
-    await user.click(screen.getByRole("button", { name: "MCP" }));
+    await user.click(screen.getByRole("tab", { name: "MCP" }));
     expect(await screen.findByText("demo-mcp")).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Edit" }));
@@ -509,19 +546,16 @@ describe("App user flows (component)", () => {
     render(<App />);
     await screen.findByRole("heading", { name: "Library" });
 
-    await user.click(screen.getByRole("button", { name: "MCP" }));
+    await user.click(screen.getByRole("tab", { name: "MCP" }));
     await user.click(screen.getByRole("button", { name: "Add MCP" }));
     const dialog = await screen.findByRole("dialog");
     await user.type(within(dialog).getByPlaceholderText("context7"), "remote-mcp");
-    await user.selectOptions(within(dialog).getByDisplayValue("stdio"), "http");
+    await user.click(within(dialog).getByRole("radio", { name: "HTTP" }));
     expect(within(dialog).queryByPlaceholderText("npx")).not.toBeInTheDocument();
-    expect(within(dialog).queryByLabelText(/Env \(optional/)).not.toBeInTheDocument();
+    expect(within(dialog).queryByLabelText(/^Env/)).not.toBeInTheDocument();
     expect(
-      within(dialog).getByRole("option", { name: "authorization bearer" }),
+      within(dialog).getByRole("radio", { name: "Bearer token" }),
     ).toBeInTheDocument();
-    expect(
-      within(dialog).queryByRole("option", { name: "env" }),
-    ).not.toBeInTheDocument();
     await user.type(
       within(dialog).getByPlaceholderText("https://mcp.example.com/mcp"),
       "https://mcp.example.com/mcp",
@@ -549,18 +583,18 @@ describe("App user flows (component)", () => {
     render(<App />);
     await screen.findByRole("heading", { name: "Library" });
 
-    await user.click(screen.getByRole("button", { name: "MCP" }));
+    await user.click(screen.getByRole("tab", { name: "MCP" }));
     await user.click(screen.getByRole("button", { name: "Add MCP" }));
     const dialog = await screen.findByRole("dialog");
     await user.type(within(dialog).getByPlaceholderText("context7"), "lazy-mcp");
-    await user.selectOptions(within(dialog).getByDisplayValue("stdio"), "http");
-    await user.selectOptions(within(dialog).getByDisplayValue("none"), "bearer");
+    await user.click(within(dialog).getByRole("radio", { name: "HTTP" }));
+    await user.click(within(dialog).getByRole("radio", { name: "Bearer token" }));
     await user.type(
       within(dialog).getByPlaceholderText("https://mcp.example.com/mcp"),
       "https://www.ilazyape.com/mcp",
     );
     await user.type(
-      within(dialog).getByPlaceholderText(/paste token/),
+      within(dialog).getByLabelText(/^Token/),
       "ilazyape_account_abc",
     );
     await user.click(within(dialog).getByRole("button", { name: "Add" }));
@@ -580,11 +614,11 @@ describe("App user flows (component)", () => {
     render(<App />);
     await screen.findByRole("heading", { name: "Library" });
 
-    await user.click(screen.getByRole("button", { name: "Rules" }));
+    await user.click(screen.getByRole("tab", { name: "Rules" }));
     await user.click(screen.getByRole("button", { name: "Add rule" }));
     const dialog = await screen.findByRole("dialog");
     await user.type(
-      within(dialog).getByPlaceholderText("Write the rule body…"),
+      within(dialog).getByLabelText(/^Content/),
       "Always prefer simple code",
     );
     await user.click(within(dialog).getByRole("button", { name: "Add" }));
@@ -646,13 +680,13 @@ describe("App user flows (component)", () => {
     render(<App />);
     await screen.findByRole("heading", { name: "Library" });
 
-    await user.click(screen.getByRole("button", { name: "Rules" }));
+    await user.click(screen.getByRole("tab", { name: "Rules" }));
     await user.click(screen.getByRole("button", { name: "Edit" }));
     const dialog = await screen.findByRole("dialog");
     expect(
       within(dialog).getByRole("heading", { name: "Edit rule" }),
     ).toBeInTheDocument();
-    const area = within(dialog).getByPlaceholderText("Write the rule body…");
+    const area = within(dialog).getByLabelText(/^Content/);
     expect(area).toHaveValue("Old rule text");
     await user.clear(area);
     await user.type(area, "New rule text");
@@ -688,7 +722,7 @@ describe("App user flows (component)", () => {
     const user = userEvent.setup();
     render(<App />);
     await screen.findByRole("heading", { name: "Library" });
-    await user.click(screen.getByRole("button", { name: "Rules" }));
+    await user.click(screen.getByRole("tab", { name: "Rules" }));
     expect(screen.getByText("Alpha rule")).toBeInTheDocument();
 
     const handles = screen.getAllByRole("button", { name: "Drag to reorder" });
@@ -731,11 +765,13 @@ describe("App user flows (component)", () => {
 
   it("removes an agent from the list", async () => {
     apiMock.seedAgents();
+    confirmMock.mockResolvedValueOnce(true);
     const user = userEvent.setup();
     render(<App />);
     await screen.findByRole("heading", { name: "Library" });
     await user.click(screen.getByRole("button", { name: "Cursor" }));
-    await user.click(screen.getByRole("button", { name: "Remove" }));
+    await user.click(screen.getByRole("button", { name: "More" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Remove" }));
     await waitFor(() => {
       expect(apiMock.removeAgent).toHaveBeenCalledWith("agent-cursor:native");
       expect(screen.queryByRole("button", { name: "Cursor" })).not.toBeInTheDocument();
@@ -746,34 +782,80 @@ describe("App user flows (component)", () => {
   it("shows an error when removing an agent fails", async () => {
     apiMock.seedAgents();
     apiMock.removeAgent.mockRejectedValueOnce("cannot remove agent");
+    confirmMock.mockResolvedValueOnce(true);
     const user = userEvent.setup();
     render(<App />);
     await screen.findByRole("heading", { name: "Library" });
     await user.click(screen.getByRole("button", { name: "Cursor" }));
-    await user.click(screen.getByRole("button", { name: "Remove" }));
+    await user.click(screen.getByRole("button", { name: "More" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Remove" }));
     expect(await screen.findByText("cannot remove agent")).toBeInTheDocument();
+  });
+
+  it("shows a localized reason for a skipped asset instead of backend English", async () => {
+    apiMock.seedAgents();
+    apiMock.seedAssets([
+      {
+        id: "skill:demo",
+        name: "demo",
+        kind: "skill",
+        relative_path: "skills/demo",
+      },
+    ]);
+    apiMock.seedAgentToggle(
+      "cursor",
+      { type: "native" },
+      "skill:demo",
+      true,
+      "skill_target_unmanaged",
+    );
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByRole("heading", { name: "Library" });
+    await user.click(screen.getByRole("button", { name: "Cursor" }));
+
+    expect(
+      await screen.findByText(
+        "A Skill with the same name is already there and not managed here; not overwritten",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Skipped"),
+    ).toBeInTheDocument();
   });
 
   it("remembers the agent last chosen on each project", async () => {
     apiMock.seedAgents();
     apiMock.seedProjects([
-      { id: "p1", path: "C:/work/one", name: "one", agents: [] },
-      { id: "p2", path: "C:/work/two", name: "two", agents: [] },
+      {
+        id: "p1",
+        runtime: { type: "native" },
+        path: "C:/work/one",
+        name: "one",
+        agents: [],
+      },
+      {
+        id: "p2",
+        runtime: { type: "native" },
+        path: "C:/work/two",
+        name: "two",
+        agents: [],
+      },
     ]);
     const user = userEvent.setup();
     render(<App />);
     await screen.findByRole("heading", { name: "Library" });
     await user.click(screen.getByRole("button", { name: "one" }));
     await user.selectOptions(
-      await screen.findByRole("combobox", { name: "Project agent" }),
+      await screen.findByRole("combobox", { name: "For agent" }),
       "codex",
     );
     await user.click(screen.getByRole("button", { name: "two" }));
-    expect(screen.getByRole("combobox", { name: "Project agent" })).toHaveValue(
+    expect(screen.getByRole("combobox", { name: "For agent" })).toHaveValue(
       "cursor",
     );
     await user.click(screen.getByRole("button", { name: "one" }));
-    expect(screen.getByRole("combobox", { name: "Project agent" })).toHaveValue(
+    expect(screen.getByRole("combobox", { name: "For agent" })).toHaveValue(
       "codex",
     );
   });
@@ -789,16 +871,22 @@ describe("App user flows (component)", () => {
       },
     ]);
     apiMock.seedProjects([
-      { id: "p1", path: "C:/work/one", name: "one", agents: [] },
+      {
+        id: "p1",
+        runtime: { type: "native" },
+        path: "C:/work/one",
+        name: "one",
+        agents: [],
+      },
     ]);
     const user = userEvent.setup();
     render(<App />);
     await screen.findByRole("heading", { name: "Library" });
     await user.click(screen.getByRole("button", { name: "one" }));
 
-    const checkbox = await screen.findByRole("checkbox");
-    expect(checkbox).not.toBeChecked();
-    await user.click(checkbox);
+    const toggle = await screen.findByRole("switch");
+    expect(toggle).not.toBeChecked();
+    await user.click(toggle);
 
     await waitFor(() => {
       expect(apiMock.toggleAsset).toHaveBeenCalledWith({
@@ -809,7 +897,7 @@ describe("App user flows (component)", () => {
         enabled: true,
       });
     });
-    expect(screen.getByRole("checkbox")).toBeChecked();
+    expect(screen.getByRole("switch")).toBeChecked();
   });
 
   it("enables a library MCP inside a project", async () => {
@@ -824,7 +912,13 @@ describe("App user flows (component)", () => {
       },
     ]);
     apiMock.seedProjects([
-      { id: "p1", path: "C:/work/one", name: "one", agents: [] },
+      {
+        id: "p1",
+        runtime: { type: "native" },
+        path: "C:/work/one",
+        name: "one",
+        agents: [],
+      },
     ]);
     const user = userEvent.setup();
     render(<App />);
@@ -832,7 +926,7 @@ describe("App user flows (component)", () => {
     await user.click(screen.getByRole("button", { name: "one" }));
     await user.click(await screen.findByRole("tab", { name: "MCP" }));
 
-    await user.click(await screen.findByRole("checkbox"));
+    await user.click(await screen.findByRole("switch"));
     await waitFor(() => {
       expect(apiMock.toggleAsset).toHaveBeenCalledWith({
         scope: "project",
@@ -844,6 +938,133 @@ describe("App user flows (component)", () => {
     });
   });
 
+  it("locks a project skill that is enabled on the matching global agent", async () => {
+    apiMock.seedAgents();
+    apiMock.seedAssets([
+      {
+        id: "skill:demo",
+        name: "demo",
+        kind: "skill",
+        relative_path: "skills/demo",
+      },
+    ]);
+    apiMock.seedProjects([
+      {
+        id: "p1",
+        runtime: { type: "native" },
+        path: "C:/work/one",
+        name: "one",
+        agents: [],
+      },
+    ]);
+    apiMock.seedAgentToggle(
+      "cursor",
+      { type: "native" },
+      "skill:demo",
+      true,
+    );
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByRole("heading", { name: "Library" });
+    await user.click(screen.getByRole("button", { name: "one" }));
+
+    const toggle = await screen.findByRole("switch");
+    expect(toggle).toBeChecked();
+    expect(toggle).toBeDisabled();
+    expect(screen.getByText("On globally")).toBeInTheDocument();
+  });
+
+  it("does not lock a native project when only a WSL agent enables the skill", async () => {
+    apiMock.seedAgents();
+    apiMock.seedAssets([
+      {
+        id: "skill:demo",
+        name: "demo",
+        kind: "skill",
+        relative_path: "skills/demo",
+      },
+    ]);
+    apiMock.seedProjects([
+      {
+        id: "p1",
+        runtime: { type: "native" },
+        path: "C:/work/one",
+        name: "one",
+        agents: [],
+      },
+    ]);
+    apiMock.seedAgentToggle(
+      "cursor",
+      { type: "wsl", distro: "Ubuntu" },
+      "skill:demo",
+      true,
+    );
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByRole("heading", { name: "Library" });
+    await user.click(screen.getByRole("button", { name: "one" }));
+
+    const toggle = await screen.findByRole("switch");
+    expect(toggle).not.toBeChecked();
+    expect(toggle).not.toBeDisabled();
+  });
+
+  it("locks a WSL project skill from the matching WSL agent", async () => {
+    apiMock.seedAgents();
+    apiMock.seedAssets([
+      {
+        id: "skill:demo",
+        name: "demo",
+        kind: "skill",
+        relative_path: "skills/demo",
+      },
+    ]);
+    apiMock.seedProjects([
+      {
+        id: "p1",
+        runtime: { type: "wsl", distro: "Ubuntu" },
+        path: "/home/lin/one",
+        name: "one",
+        agents: [],
+      },
+    ]);
+    apiMock.seedAgentToggle(
+      "cursor",
+      { type: "wsl", distro: "Ubuntu" },
+      "skill:demo",
+      true,
+    );
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByRole("heading", { name: "Library" });
+    await user.click(screen.getByRole("button", { name: "one" }));
+
+    const toggle = await screen.findByRole("switch");
+    expect(toggle).toBeChecked();
+    expect(toggle).toBeDisabled();
+  });
+
+  it("asks for an agent on the project runtime", async () => {
+    apiMock.seedAgents({ type: "native" });
+    apiMock.seedProjects([
+      {
+        id: "p1",
+        runtime: { type: "wsl", distro: "Ubuntu" },
+        path: "/home/lin/one",
+        name: "one",
+        agents: [],
+      },
+    ]);
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByRole("heading", { name: "Library" });
+    await user.click(screen.getByRole("button", { name: "one" }));
+
+    expect(
+      await screen.findByText("This project has no matching agent yet"),
+    ).toBeInTheDocument();
+  });
+
   it("switching to Codex (WSL) selects a separate agent target", async () => {
     apiMock.seedAgents();
     const user = userEvent.setup();
@@ -852,8 +1073,9 @@ describe("App user flows (component)", () => {
 
     await user.click(screen.getByRole("button", { name: "Codex (WSL)" }));
     expect(
-      screen.getByRole("heading", { name: "Codex (WSL)" }),
+      screen.getByRole("heading", { name: "Codex" }),
     ).toBeInTheDocument();
+    expect(screen.getByText("WSL · Ubuntu")).toBeInTheDocument();
     await waitFor(() => {
       expect(apiMock.listExternalAssets).toHaveBeenCalled();
     });
@@ -865,7 +1087,7 @@ describe("App user flows (component)", () => {
     expect(String(lastCall[1])).toContain("codex");
   });
 
-  it("shows Copy for User Rules only on Cursor Rules tab", async () => {
+  it("shows copy-merged actions only where the agent supports them", async () => {
     apiMock.seedAgents();
     const user = userEvent.setup();
     render(<App />);
@@ -874,23 +1096,20 @@ describe("App user flows (component)", () => {
     await user.click(screen.getByRole("button", { name: "Cursor" }));
 
     expect(
-      screen.queryByRole("button", { name: "Copy for User Rules" }),
+      screen.queryByRole("button", { name: "Copy merged rules" }),
     ).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("tab", { name: "Rules" }));
     expect(
-      await screen.findByRole("button", { name: "Copy for User Rules" }),
+      await screen.findByRole("button", { name: "Copy merged rules" }),
     ).toBeInTheDocument();
-    expect(
-      screen.queryByRole("button", { name: "Preview Cursor Rule" }),
-    ).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Claude Code" }));
     expect(
-      await screen.findByRole("button", { name: "View CLAUDE.md" }),
+      await screen.findByRole("button", { name: "View file" }),
     ).toBeInTheDocument();
     expect(
-      screen.queryByRole("button", { name: "Preview Cursor Rule" }),
+      screen.queryByRole("button", { name: "Copy merged rules" }),
     ).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Codex" }));
@@ -901,15 +1120,12 @@ describe("App user flows (component)", () => {
       ).toBeInTheDocument();
     });
     expect(
-      screen.queryByRole("button", { name: "Copy for User Rules" }),
-    ).not.toBeInTheDocument();
-    expect(
-      screen.queryByRole("button", { name: "View AGENTS.md" }),
+      screen.queryByRole("button", { name: "View file" }),
     ).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Pi" }));
     expect(
-      await screen.findByRole("button", { name: "View AGENTS.md" }),
+      await screen.findByRole("button", { name: "View file" }),
     ).toBeInTheDocument();
   });
 
@@ -934,13 +1150,13 @@ describe("App user flows (component)", () => {
     });
     const calls = apiMock.listExternalAssets.mock.calls.length;
 
-    await user.click(screen.getByRole("checkbox"));
+    await user.click(screen.getByRole("switch"));
 
     await waitFor(() => {
       expect(apiMock.toggleAsset).toHaveBeenCalled();
     });
     expect(apiMock.listExternalAssets.mock.calls.length).toBe(calls);
-    expect(screen.queryByText(/Loading agent/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Loading/)).not.toBeInTheDocument();
     expect(screen.getByText("Bottom rule")).toBeInTheDocument();
   });
 });

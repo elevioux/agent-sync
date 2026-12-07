@@ -11,6 +11,8 @@ export interface AssetToggle {
   enabled: boolean;
   status: ApplyStatus;
   message?: string | null;
+  /** Locale-independent reason code; see `statusCode.*` in messages. */
+  code?: string | null;
 }
 
 export interface AssetInfo {
@@ -56,6 +58,7 @@ export interface ProjectAgentBinding {
 
 export interface ProjectTarget {
   id: string;
+  runtime: Runtime;
   path: string;
   name: string;
   agents: ProjectAgentBinding[];
@@ -181,11 +184,5 @@ export function buildAgentRuntimeOptions(
   }
   return out;
 }
-
-export const ASSET_TAB_LABELS: Record<AssetKind, string> = {
-  skill: "Skills",
-  mcp: "MCP",
-  rule: "Rules",
-};
 
 export const ASSET_TABS: AssetKind[] = ["skill", "mcp", "rule"];

@@ -1,11 +1,9 @@
 import type { AgentKind, AssetInfo, AssetToggle } from "./types";
 
-/** Button label for the agent-global rules file this agent writes. */
+/** File name of the agent-global rules file this agent writes, if any. */
 export function ruleViewLabel(kind: AgentKind): string | null {
-  if (kind === "cursor") return null;
-  if (kind === "claude") return "View CLAUDE.md";
-  if (kind === "codex") return null;
-  if (kind === "pi") return "View AGENTS.md";
+  if (kind === "claude") return "CLAUDE.md";
+  if (kind === "pi") return "AGENTS.md";
   return null;
 }
 

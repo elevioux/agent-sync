@@ -82,8 +82,8 @@ describe("moveRule", () => {
 describe("ruleViewLabel", () => {
   it("names the file each agent actually writes", () => {
     expect(ruleViewLabel("cursor")).toBeNull();
-    expect(ruleViewLabel("claude")).toBe("View CLAUDE.md");
+    expect(ruleViewLabel("claude")).toBe("CLAUDE.md");
     expect(ruleViewLabel("codex")).toBeNull();
-    expect(ruleViewLabel("pi")).toBe("View AGENTS.md");
+    expect(ruleViewLabel("pi")).toBe("AGENTS.md");
   });
 });

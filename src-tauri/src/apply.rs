@@ -3,7 +3,8 @@ use crate::codex_mcp;
 use crate::error::{AppError, AppResult};
 use crate::frontmatter::{ensure_agent_sync_marker, has_agent_sync_marker};
 use crate::models::{
-    AgentKind, ApplyStatus, AssetInfo, AssetKind, AssetToggle, McpManifest, RuleFileView, Runtime,
+    status_code, AgentKind, ApplyStatus, AssetInfo, AssetKind, AssetToggle, McpManifest,
+    RuleFileView, Runtime,
 };
 use crate::runtime::{self, LinkProbe};
 use crate::scan::{asset_source_path, load_mcp_manifest};
@@ -25,6 +26,7 @@ pub fn apply_asset(
             enabled: enable,
             status: ApplyStatus::Error,
             message: Some(err.to_string()),
+            code: None,
         },
     }
 }
@@ -51,6 +53,7 @@ fn try_apply(
                     enabled: enable,
                     status: ApplyStatus::Skipped,
                     message: Some("Codex has no global rules file.".into()),
+                    code: Some(status_code::CODEX_NO_RULES_FILE.into()),
                 });
             }
             let enabled = if enable { vec![asset.clone()] } else { vec![] };
@@ -82,6 +85,7 @@ pub fn apply_rules_merge(
             enabled: !enabled_rules.is_empty(),
             status: ApplyStatus::Skipped,
             message: Some("Codex has no global rules file.".into()),
+            code: Some(status_code::CODEX_NO_RULES_FILE.into()),
         });
     }
     // The editor does not load ~/.cursor/rules/AGENTS.mdc. Do not write it.
@@ -94,6 +98,7 @@ pub fn apply_rules_merge(
                 ApplyStatus::On
             },
             message: None,
+            code: None,
         });
     }
 
@@ -115,6 +120,7 @@ pub fn apply_rules_merge(
                 message: Some(format!(
                     "{rel_label} exists without Agent Sync meta; left untouched (read-only)."
                 )),
+                code: Some(status_code::RULES_FILE_USER_OWNED.into()),
             });
         }
         MergedFileState::Missing | MergedFileState::Managed => {}
@@ -131,6 +137,7 @@ pub fn apply_rules_merge(
             enabled: false,
             status: ApplyStatus::Off,
             message: None,
+            code: None,
         });
     }
 
@@ -162,10 +169,12 @@ pub fn apply_rules_merge(
     debug_assert!(has_agent_sync_marker(&content));
 
     runtime::write_text_file(&target, &content, runtime)?;
+    let (message, code) = cross_fs_status(repo, runtime);
     Ok(AssetToggle {
         enabled: true,
         status: ApplyStatus::On,
-        message: cross_fs_hint(repo, runtime),
+        message,
+        code,
     })
 }
 
@@ -313,6 +322,7 @@ fn apply_skill_copy(
                     message: Some(
                         "Target exists and is not Agent Sync–managed; left untouched.".into(),
                     ),
+                    code: Some(status_code::SKILL_TARGET_UNMANAGED.into()),
                 });
             }
         }
@@ -320,6 +330,7 @@ fn apply_skill_copy(
             enabled: false,
             status: ApplyStatus::Off,
             message: None,
+            code: None,
         });
     }
 
@@ -332,6 +343,7 @@ fn apply_skill_copy(
                     "Target already exists without Agent Sync marker; skipped. Resolve manually then retry."
                         .into(),
                 ),
+                code: Some(status_code::SKILL_TARGET_UNMANAGED.into()),
             });
         }
         SkillTargetState::Managed => {
@@ -343,10 +355,12 @@ fn apply_skill_copy(
     runtime::copy_dir(&source, &target, runtime)?;
     stamp_skill_marker(&target, runtime)?;
 
+    let (message, code) = cross_fs_status(repo, runtime);
     Ok(AssetToggle {
         enabled: true,
         status: ApplyStatus::On,
-        message: cross_fs_hint(repo, runtime),
+        message,
+        code,
     })
 }
 
@@ -355,6 +369,13 @@ fn stamp_skill_marker(target: &Path, runtime: &Runtime) -> AppResult<()> {
     let raw = runtime::read_text_file(&skill_md, runtime)?.unwrap_or_default();
     let stamped = ensure_agent_sync_marker(&raw);
     runtime::write_text_file(&skill_md, &stamped, runtime)
+}
+
+fn cross_fs_status(repo: &Path, runtime: &Runtime) -> (Option<String>, Option<String>) {
+    match cross_fs_hint(repo, runtime) {
+        Some(message) => (Some(message), Some(status_code::WSL_MNT_SLOW.into())),
+        None => (None, None),
+    }
 }
 
 fn cross_fs_hint(repo: &Path, runtime: &Runtime) -> Option<String> {
@@ -402,6 +423,7 @@ fn apply_mcp(
             enabled: false,
             status: ApplyStatus::Off,
             message: None,
+            code: None,
         });
     }
 
@@ -416,6 +438,7 @@ fn apply_mcp(
                 enabled: false,
                 status: ApplyStatus::Skipped,
                 message: Some(message),
+                code: Some(status_code::MCP_TARGET_UNMANAGED.into()),
             });
         }
         return Err(err);
@@ -426,13 +449,16 @@ fn apply_mcp(
             enabled: true,
             status: ApplyStatus::Error,
             message: Some(message),
+            code: Some(status_code::MCP_AUTH_FOLLOWUP.into()),
         });
     }
 
+    let (message, code) = cross_fs_status(repo, runtime);
     Ok(AssetToggle {
         enabled: true,
         status: ApplyStatus::On,
-        message: cross_fs_hint(repo, runtime),
+        message,
+        code,
     })
 }
 
@@ -624,8 +650,12 @@ pub fn read_merged_rule(
 }
 
 pub fn project_name_from_path(path: &Path) -> String {
-    path.file_name()
-        .map(|s| s.to_string_lossy().to_string())
+    let text = path.to_string_lossy().replace('\\', "/");
+    text.trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .filter(|name| !name.is_empty())
+        .map(|name| name.to_string())
         .unwrap_or_else(|| path.display().to_string())
 }
 
@@ -695,6 +725,10 @@ mod tests {
             project_name_from_path(Path::new(r"C:\Projects\agent-sync")),
             "agent-sync"
         );
+        assert_eq!(
+            project_name_from_path(Path::new("/home/lin/projects/aerith")),
+            "aerith"
+        );
     }
 
     #[test]
@@ -719,6 +753,10 @@ mod tests {
         );
         assert_eq!(result.status, ApplyStatus::Skipped);
         assert!(result.enabled);
+        assert_eq!(
+            result.code.as_deref(),
+            Some(status_code::SKILL_TARGET_UNMANAGED)
+        );
         assert!(target.join("owned.txt").exists());
     }
 
@@ -868,6 +906,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(result.status, ApplyStatus::Skipped);
+        assert_eq!(
+            result.code.as_deref(),
+            Some(status_code::RULES_FILE_USER_OWNED)
+        );
         assert_eq!(fs::read_to_string(&path).unwrap(), "# mine\n");
     }
 
@@ -902,6 +944,10 @@ mod tests {
             true,
         );
         assert_eq!(result.status, ApplyStatus::Skipped);
+        assert_eq!(
+            result.code.as_deref(),
+            Some(status_code::CODEX_NO_RULES_FILE)
+        );
     }
 
     #[test]

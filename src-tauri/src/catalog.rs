@@ -398,6 +398,7 @@ mod tests {
                     enabled: true,
                     status: ApplyStatus::On,
                     message: None,
+                    code: None,
                 },
             )]),
         });

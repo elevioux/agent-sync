@@ -47,17 +47,20 @@ pub fn list_external(kind: &AgentKind, runtime: &Runtime) -> AppResult<Vec<Exter
 }
 
 /// Unmanaged skills and MCP present in the project folder for this agent.
-pub fn list_project_installed(kind: &AgentKind, project: &Path) -> AppResult<Vec<ExternalAsset>> {
-    let runtime = Runtime::Native;
+pub fn list_project_installed(
+    kind: &AgentKind,
+    runtime: &Runtime,
+    project: &Path,
+) -> AppResult<Vec<ExternalAsset>> {
     let adapter = adapter_for(kind);
     let mut out = Vec::new();
     out.extend(scan_skills(
         adapter.as_ref(),
-        &runtime,
+        runtime,
         Some(project),
         false,
     )?);
-    out.extend(scan_mcp(adapter.as_ref(), &runtime, Some(project), false)?);
+    out.extend(scan_mcp(adapter.as_ref(), runtime, Some(project), false)?);
     for item in &mut out {
         item.detail = None;
     }
@@ -448,7 +451,7 @@ url = "https://example.com/synced"
         )
         .unwrap();
 
-        let items = list_project_installed(&AgentKind::Codex, &project).unwrap();
+        let items = list_project_installed(&AgentKind::Codex, &Runtime::Native, &project).unwrap();
         let names: Vec<_> = items.iter().map(|item| item.name.as_str()).collect();
         assert!(names.contains(&"b2b"));
         assert!(names.contains(&"b2b_mysql_mcp_server"));

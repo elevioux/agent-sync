@@ -5,8 +5,8 @@ use crate::discover::{self, ExternalAsset};
 use crate::error::{AppError, AppResult};
 use crate::import_asset;
 use crate::models::{
-    AgentKind, AgentTarget, AppState, ApplyStatus, AssetInfo, AssetKind, AssetToggle, McpManifest,
-    PlatformInfo, ProjectAgentBinding, ProjectTarget, RuleFileView, Runtime,
+    status_code, AgentKind, AgentTarget, AppState, ApplyStatus, AssetInfo, AssetKind, AssetToggle,
+    McpManifest, PlatformInfo, ProjectAgentBinding, ProjectTarget, RuleFileView, Runtime,
 };
 use crate::runtime;
 use crate::scan;
@@ -63,6 +63,7 @@ mod ensure_agents_tests {
         let mut state = AppState {
             projects: vec![ProjectTarget {
                 id: "p1".into(),
+                runtime: Runtime::Native,
                 path: "/tmp/p".into(),
                 name: "p".into(),
                 agents: Vec::new(),
@@ -166,7 +167,7 @@ pub fn save_mcp(
                     if toggle_checked(&binding.toggles, asset_id) {
                         apply::mcp_key_blocked(
                             &binding.kind,
-                            &Runtime::Native,
+                            &project.runtime,
                             Some(Path::new(&project.path)),
                             &prepared.name,
                         )?;
@@ -196,7 +197,11 @@ pub fn save_mcp(
                                 .iter()
                                 .find(|project| project.id == req.target_id)
                                 .map(|project| {
-                                    (kind, Runtime::Native, Some(PathBuf::from(&project.path)))
+                                    (
+                                        kind,
+                                        project.runtime.clone(),
+                                        Some(PathBuf::from(&project.path)),
+                                    )
                                 })
                         }
                         _ => None,
@@ -337,19 +342,35 @@ pub fn update_rule(
 
 #[tauri::command(rename_all = "snake_case")]
 pub fn add_project(store: State<'_, StateStore>, path: String) -> AppResult<AppState> {
-    let p = PathBuf::from(path.trim());
-    if !p.exists() {
+    let (runtime, project_path) = crate::path_util::parse_project_path(&path)?;
+    let runtime = match runtime {
+        Runtime::Wsl { distro } => {
+            let canonical = runtime::list_wsl_distros()?
+                .into_iter()
+                .find(|item| item.eq_ignore_ascii_case(&distro))
+                .ok_or_else(|| AppError::msg(format!("WSL distro not found: {distro}")))?;
+            Runtime::Wsl { distro: canonical }
+        }
+        other => other,
+    };
+    let path_buf = PathBuf::from(&project_path);
+    if !runtime::path_is_dir(&path_buf, &runtime)? {
         return Err(AppError::msg("Project folder does not exist"));
     }
-    let path_str = p.to_string_lossy().to_string();
-    store.update(|state| {
-        if state.projects.iter().any(|proj| proj.path == path_str) {
+    let name = project_name_from_path(&path_buf);
+    store.update(move |state| {
+        if state
+            .projects
+            .iter()
+            .any(|proj| proj.runtime == runtime && proj.path == project_path)
+        {
             return Err(AppError::msg("Project already added"));
         }
         let project = ProjectTarget {
             id: Uuid::new_v4().to_string(),
-            path: path_str.clone(),
-            name: project_name_from_path(&p),
+            runtime,
+            path: project_path,
+            name,
             agents: Vec::new(),
         };
         state.projects.push(project);
@@ -495,7 +516,7 @@ pub fn list_external_assets(
                 .find(|p| p.id == target_id)
                 .ok_or_else(|| AppError::msg("Project not found"))?;
             let kind = agent_kind.ok_or_else(|| AppError::msg("agent_kind required"))?;
-            discover::list_project_installed(&kind, Path::new(&project.path))
+            discover::list_project_installed(&kind, &project.runtime, Path::new(&project.path))
         }
         _ => Err(AppError::msg("Invalid scope")),
     }
@@ -604,14 +625,21 @@ fn apply_project_toggle(
         .agent_kind
         .clone()
         .ok_or_else(|| AppError::msg("agent_kind required for project scope"))?;
-    let project_path = state
-        .projects
-        .iter()
-        .find(|project| project.id == req.target_id)
-        .map(|project| PathBuf::from(&project.path))
-        .ok_or_else(|| AppError::msg("Project not found"))?;
+    let (project_runtime, project_path) = {
+        let project = state
+            .projects
+            .iter()
+            .find(|project| project.id == req.target_id)
+            .ok_or_else(|| AppError::msg("Project not found"))?;
+        (project.runtime.clone(), PathBuf::from(&project.path))
+    };
 
-    let result = if !project_path.is_dir() {
+    // A globally enabled asset already covers this project; the project row is read-only.
+    if req.enabled && global_agent_enabled(state, &kind, &project_runtime, &req.asset_id) {
+        return Ok(());
+    }
+
+    let result = if !runtime::path_is_dir(&project_path, &project_runtime)? {
         AssetToggle {
             enabled: req.enabled,
             status: ApplyStatus::Error,
@@ -619,13 +647,14 @@ fn apply_project_toggle(
                 "Project folder not found: {}",
                 project_path.display()
             )),
+            code: Some(status_code::PROJECT_MISSING.into()),
         }
     } else {
         apply::apply_asset(
             repo_path,
             asset,
             &kind,
-            &Runtime::Native,
+            &project_runtime,
             Some(&project_path),
             req.enabled,
         )
@@ -660,6 +689,17 @@ fn apply_project_toggle(
     Ok(())
 }
 
+fn global_agent_enabled(
+    state: &AppState,
+    kind: &AgentKind,
+    runtime: &Runtime,
+    asset_id: &str,
+) -> bool {
+    state.agents.iter().any(|agent| {
+        agent.kind == *kind && agent.runtime == *runtime && toggle_checked(&agent.toggles, asset_id)
+    })
+}
+
 fn apply_agent_toggle(
     state: &mut AppState,
     repo_path: &PathBuf,
@@ -681,6 +721,7 @@ fn apply_agent_toggle(
                 enabled: req.enabled,
                 status: ApplyStatus::Skipped,
                 message: Some("Codex has no global rules file.".into()),
+                code: Some(status_code::CODEX_NO_RULES_FILE.into()),
             };
             let agent = state
                 .agents
@@ -761,6 +802,7 @@ fn apply_agent_toggle(
                                     || (asset.id == req.asset_id && req.enabled),
                                 status: ApplyStatus::Skipped,
                                 message: result.message.clone(),
+                                code: result.code.clone(),
                             },
                         );
                     }
@@ -771,6 +813,7 @@ fn apply_agent_toggle(
                             enabled: true,
                             status: ApplyStatus::On,
                             message: result.message.clone(),
+                            code: result.code.clone(),
                         },
                     );
                 } else if asset.id == req.asset_id || agent.toggles.contains_key(&asset.id) {
@@ -780,6 +823,7 @@ fn apply_agent_toggle(
                             enabled: false,
                             status: ApplyStatus::Off,
                             message: None,
+                            code: None,
                         },
                     );
                 }
@@ -921,6 +965,7 @@ fn reapply_enabled_rules(
                 if let Some(toggle) = slot.get_mut(&rule.id) {
                     toggle.status = result.status.clone();
                     toggle.message = result.message.clone();
+                    toggle.code = result.code.clone();
                 }
             }
         }
@@ -931,7 +976,7 @@ fn reapply_enabled_rules(
 #[cfg(test)]
 mod project_toggle_tests {
     use super::*;
-    use crate::models::{ProjectAgentBinding, ProjectTarget};
+    use crate::models::{AgentTarget, ProjectAgentBinding, ProjectTarget};
     use std::collections::HashMap;
     use std::fs;
     use std::path::Path;
@@ -986,6 +1031,7 @@ mod project_toggle_tests {
         AppState {
             projects: vec![ProjectTarget {
                 id: "p1".into(),
+                runtime: Runtime::Native,
                 path: path.to_string_lossy().to_string(),
                 name: "p1".into(),
                 agents: Vec::new(),
@@ -1117,6 +1163,62 @@ mod project_toggle_tests {
     }
 
     #[test]
+    fn project_enable_is_ignored_when_global_agent_has_it() {
+        let repo = repo_with_assets();
+        let project = tempfile::tempdir().unwrap();
+        let mut state = project_state(project.path());
+        let asset = skill_asset();
+        state.agents.push(AgentTarget {
+            id: "a1".into(),
+            kind: AgentKind::Cursor,
+            runtime: Runtime::Native,
+            toggles: HashMap::from([(
+                asset.id.clone(),
+                AssetToggle {
+                    enabled: true,
+                    status: ApplyStatus::On,
+                    message: None,
+                    code: None,
+                },
+            )]),
+        });
+
+        toggle(&mut state, repo.path(), &asset, AgentKind::Cursor, true).unwrap();
+        assert!(state.projects[0].agents.is_empty());
+        assert!(!project.path().join(".cursor/skills/demo").exists());
+    }
+
+    #[test]
+    fn project_toggle_ignores_global_state_from_other_runtime() {
+        let repo = repo_with_assets();
+        let project = tempfile::tempdir().unwrap();
+        let mut state = project_state(project.path());
+        let asset = skill_asset();
+        state.agents.push(AgentTarget {
+            id: "a1".into(),
+            kind: AgentKind::Cursor,
+            runtime: Runtime::Wsl {
+                distro: "Ubuntu".into(),
+            },
+            toggles: HashMap::from([(
+                asset.id.clone(),
+                AssetToggle {
+                    enabled: true,
+                    status: ApplyStatus::On,
+                    message: None,
+                    code: None,
+                },
+            )]),
+        });
+
+        toggle(&mut state, repo.path(), &asset, AgentKind::Cursor, true).unwrap();
+        assert!(project
+            .path()
+            .join(".cursor/skills/demo/SKILL.md")
+            .is_file());
+    }
+
+    #[test]
     fn project_toggle_reports_missing_folder_without_recreating_it() {
         let repo = repo_with_assets();
         let parent = tempfile::tempdir().unwrap();
@@ -1136,6 +1238,10 @@ mod project_toggle_tests {
             .message
             .as_deref()
             .is_some_and(|message| message.contains("Project folder not found")));
+        assert_eq!(
+            binding.toggles[&asset.id].code.as_deref(),
+            Some(status_code::PROJECT_MISSING)
+        );
     }
 
     #[test]
@@ -1149,6 +1255,7 @@ mod project_toggle_tests {
                     enabled: true,
                     status: ApplyStatus::On,
                     message: None,
+                    code: None,
                 },
             )]),
         });

@@ -368,6 +368,22 @@ fn base64_encode(data: &[u8]) -> String {
     out
 }
 
+/// Whether `path` is a directory as seen by `runtime`.
+pub fn path_is_dir(path: &Path, runtime: &Runtime) -> AppResult<bool> {
+    match runtime {
+        Runtime::Native => Ok(path.is_dir()),
+        Runtime::Wsl { distro } => {
+            let wsl_path = path_for_runtime(path, runtime)?;
+            let b64 = base64_encode(wsl_path.as_bytes());
+            let script = format!(
+                "p=$(printf '%s' '{b64}' | base64 -d); if [ -d \"$p\" ]; then echo 1; else echo 0; fi"
+            );
+            let out = wsl_exec(distro, &script)?;
+            Ok(out.trim() == "1")
+        }
+    }
+}
+
 pub fn resolve_home(runtime: &Runtime) -> AppResult<PathBuf> {
     match runtime {
         Runtime::Native => crate::path_util::home_dir(),
@@ -389,6 +405,28 @@ mod tests {
     use super::*;
     use crate::models::Runtime;
     use std::fs;
+
+    #[test]
+    fn path_is_dir_native() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(path_is_dir(dir.path(), &Runtime::Native).unwrap());
+        assert!(!path_is_dir(&dir.path().join("missing"), &Runtime::Native).unwrap());
+    }
+
+    #[test]
+    fn path_is_dir_wsl() {
+        if !cfg!(windows) || !wsl_available() {
+            return;
+        }
+        let Some(distro) = list_wsl_distros().unwrap().into_iter().next() else {
+            return;
+        };
+        let runtime = Runtime::Wsl {
+            distro: distro.clone(),
+        };
+        assert!(path_is_dir(Path::new("/"), &runtime).unwrap());
+        assert!(!path_is_dir(Path::new("/definitely-missing-agent-sync-dir"), &runtime).unwrap());
+    }
 
     #[test]
     fn probe_missing_native() {

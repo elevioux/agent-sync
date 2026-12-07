@@ -1,0 +1,139 @@
+/**
+ * Agent Sync design tokens — single source of truth.
+ *
+ * Layer 1: raw palette (neutral / green / amber / red) in OKLCH.
+ * Layer 2: semantic tokens consumed by components (via Tailwind utilities
+ *          mapped in app.css and via var(--as-*) in hand-written CSS).
+ *
+ * Theme is switched by adding/removing `.dark` on <html>.
+ */
+
+:root {
+  color-scheme: light;
+
+  /* ── neutral ─────────────────────────────────────────────── */
+  --as-neutral-0: oklch(1 0 0);
+  --as-neutral-25: oklch(0.988 0.001 285);
+  --as-neutral-50: oklch(0.977 0.001 285);
+  --as-neutral-100: oklch(0.962 0.002 285);
+  --as-neutral-200: oklch(0.928 0.003 285);
+  --as-neutral-300: oklch(0.878 0.004 285);
+  --as-neutral-400: oklch(0.745 0.006 285);
+  --as-neutral-500: oklch(0.622 0.008 285);
+  --as-neutral-600: oklch(0.518 0.009 285);
+  --as-neutral-700: oklch(0.402 0.009 285);
+  --as-neutral-800: oklch(0.29 0.008 285);
+  --as-neutral-900: oklch(0.222 0.007 285);
+  --as-neutral-950: oklch(0.166 0.006 285);
+
+  /* ── semantic surface ────────────────────────────────────── */
+  --as-bg: var(--as-neutral-50);
+  --as-surface: var(--as-neutral-0);
+  --as-surface-hover: var(--as-neutral-100);
+  --as-surface-active: var(--as-neutral-200);
+  --as-surface-sunken: var(--as-neutral-100);
+  --as-sidebar: var(--as-neutral-25);
+
+  /* ── semantic line ───────────────────────────────────────── */
+  --as-border: var(--as-neutral-200);
+  --as-border-strong: var(--as-neutral-300);
+
+  /* ── semantic text ───────────────────────────────────────── */
+  --as-text: var(--as-neutral-900);
+  --as-text-muted: var(--as-neutral-600);
+  --as-text-subtle: var(--as-neutral-600);
+
+  /* ── accent ──────────────────────────────────────────────── */
+  --as-accent: oklch(0.474 0.087 166);
+  --as-accent-hover: oklch(0.428 0.083 166);
+  --as-accent-fg: oklch(0.995 0 0);
+  --as-accent-soft: oklch(0.963 0.022 166);
+  --as-accent-soft-hover: oklch(0.938 0.032 166);
+
+  /* ── status ──────────────────────────────────────────────── */
+  --as-success: oklch(0.5 0.1 148);
+  --as-success-soft: oklch(0.962 0.028 148);
+  --as-warning: oklch(0.53 0.11 75);
+  --as-warning-soft: oklch(0.966 0.04 85);
+  --as-danger: oklch(0.52 0.17 26);
+  --as-danger-soft: oklch(0.963 0.028 22);
+  --as-danger-line: oklch(0.86 0.06 22);
+
+  /* ── shape ───────────────────────────────────────────────── */
+  --as-radius-xs: 4px;
+  --as-radius-sm: 6px;
+  --as-radius-md: 8px;
+  --as-radius-lg: 12px;
+  --as-radius-full: 999px;
+
+  /* ── elevation (only for floating layers) ────────────────── */
+  --as-shadow-menu: 0 10px 28px -8px oklch(0.2 0.01 285 / 0.2),
+    0 2px 6px -2px oklch(0.2 0.01 285 / 0.12);
+  --as-shadow-overlay: 0 28px 70px -20px oklch(0.2 0.01 285 / 0.35),
+    0 8px 20px -8px oklch(0.2 0.01 285 / 0.18);
+  --as-backdrop: oklch(0.2 0.01 285 / 0.42);
+
+  /* ── metrics (compact desktop) ───────────────────────────── */
+  --as-sidebar-w: 232px;
+  --as-toolbar-h: 48px;
+  --as-row-h: 44px;
+  --as-control-h-sm: 26px;
+  --as-control-h: 30px;
+  --as-control-h-lg: 34px;
+  --as-switch-w: 32px;
+  --as-switch-h: 18px;
+  --as-switch-thumb: 14px;
+  --as-badge-h: 18px;
+  --as-tab-h: 24px;
+  --as-avatar-size: 15px;
+  --as-nav-h: 28px;
+
+  /* ── motion ──────────────────────────────────────────────── */
+  --as-dur-fast: 110ms;
+  --as-dur: 170ms;
+  --as-ease: cubic-bezier(0.2, 0, 0.2, 1);
+
+  /* ── type ────────────────────────────────────────────────── */
+  --as-font-sans: "Segoe UI Variable Text", "Segoe UI", -apple-system,
+    BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
+  --as-font-mono: ui-monospace, "Cascadia Mono", Consolas, "Liberation Mono",
+    monospace;
+}
+
+.dark {
+  color-scheme: dark;
+
+  --as-bg: oklch(0.181 0.005 285);
+  --as-surface: oklch(0.216 0.006 285);
+  --as-surface-hover: oklch(0.252 0.007 285);
+  --as-surface-active: oklch(0.288 0.008 285);
+  --as-surface-sunken: oklch(0.196 0.005 285);
+  --as-sidebar: oklch(0.198 0.005 285);
+
+  --as-border: oklch(0.293 0.007 285);
+  --as-border-strong: oklch(0.352 0.008 285);
+
+  --as-text: oklch(0.945 0.002 285);
+  --as-text-muted: oklch(0.735 0.008 285);
+  --as-text-subtle: oklch(0.66 0.009 285);
+
+  --as-accent: oklch(0.782 0.135 166);
+  --as-accent-hover: oklch(0.826 0.141 166);
+  --as-accent-fg: oklch(0.204 0.03 166);
+  --as-accent-soft: oklch(0.283 0.043 166);
+  --as-accent-soft-hover: oklch(0.328 0.05 166);
+
+  --as-success: oklch(0.79 0.12 148);
+  --as-success-soft: oklch(0.29 0.045 148);
+  --as-warning: oklch(0.83 0.13 80);
+  --as-warning-soft: oklch(0.295 0.05 80);
+  --as-danger: oklch(0.72 0.15 22);
+  --as-danger-soft: oklch(0.3 0.062 22);
+  --as-danger-line: oklch(0.42 0.08 22);
+
+  --as-shadow-menu: 0 10px 30px -8px oklch(0 0 0 / 0.6),
+    0 2px 8px -2px oklch(0 0 0 / 0.45);
+  --as-shadow-overlay: 0 30px 80px -24px oklch(0 0 0 / 0.7),
+    0 10px 24px -10px oklch(0 0 0 / 0.5);
+  --as-backdrop: oklch(0 0 0 / 0.6);
+}
