@@ -431,18 +431,21 @@ fn apply_mcp(
         McpConfigFormat::CodexToml => codex_mcp::upsert_entry(&config_path, runtime, &manifest),
         McpConfigFormat::JsonMcpServers => upsert_mcp_entry(&config_path, runtime, &manifest),
     };
-    if let Err(err) = wrote {
-        let message = err.to_string();
-        if message.contains("left untouched") {
-            return Ok(AssetToggle {
-                enabled: false,
-                status: ApplyStatus::Skipped,
-                message: Some(message),
-                code: Some(status_code::MCP_TARGET_UNMANAGED.into()),
-            });
+    let dropped = match wrote {
+        Ok(dropped) => dropped,
+        Err(err) => {
+            let message = err.to_string();
+            if message.contains("left untouched") {
+                return Ok(AssetToggle {
+                    enabled: false,
+                    status: ApplyStatus::Skipped,
+                    message: Some(message),
+                    code: Some(status_code::MCP_TARGET_UNMANAGED.into()),
+                });
+            }
+            return Err(err);
         }
-        return Err(err);
-    }
+    };
 
     if let Some(message) = mcp_auth_followup(&manifest) {
         return Ok(AssetToggle {
@@ -450,6 +453,21 @@ fn apply_mcp(
             status: ApplyStatus::Error,
             message: Some(message),
             code: Some(status_code::MCP_AUTH_FOLLOWUP.into()),
+        });
+    }
+
+    if !dropped.is_empty() {
+        let mut keys = dropped.clone();
+        keys.sort();
+        return Ok(AssetToggle {
+            enabled: true,
+            status: ApplyStatus::On,
+            message: Some(format!(
+                "MCP '{}' keys not carried over to this target: {}",
+                manifest.name,
+                keys.join(", ")
+            )),
+            code: Some(status_code::MCP_FIELDS_DROPPED.into()),
         });
     }
 
@@ -491,7 +509,7 @@ fn read_json_object(path: &Path, runtime: &Runtime) -> AppResult<Map<String, Val
     }
 }
 
-fn upsert_mcp_entry(path: &Path, runtime: &Runtime, manifest: &McpManifest) -> AppResult<()> {
+fn upsert_mcp_entry(path: &Path, runtime: &Runtime, manifest: &McpManifest) -> AppResult<Vec<String>> {
     let mut root = read_json_object(path, runtime)?;
     let servers = root
         .entry("mcpServers".to_string())
@@ -512,6 +530,15 @@ fn upsert_mcp_entry(path: &Path, runtime: &Runtime, manifest: &McpManifest) -> A
     }
 
     let mut entry = Map::new();
+    // Keys imported from a JSON agent config (`envFile`, `auth`, `description` …).
+    let mut dropped = Vec::new();
+    if manifest.extra_format.as_deref() == Some(crate::mcp_fields::FORMAT_JSON) {
+        for (key, value) in &manifest.extra {
+            entry.insert(key.clone(), value.clone());
+        }
+    } else {
+        dropped.extend(manifest.extra.keys().cloned());
+    }
     if manifest.is_remote() {
         let url = manifest
             .url
@@ -540,7 +567,8 @@ fn upsert_mcp_entry(path: &Path, runtime: &Runtime, manifest: &McpManifest) -> A
     servers.insert(manifest.name.clone(), Value::Object(entry));
 
     let pretty = serde_json::to_string_pretty(&Value::Object(root))?;
-    runtime::write_text_file(path, &pretty, runtime)
+    runtime::write_text_file(path, &pretty, runtime)?;
+    Ok(dropped)
 }
 
 pub fn mcp_key_blocked(

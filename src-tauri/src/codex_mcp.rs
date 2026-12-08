@@ -68,7 +68,7 @@ pub fn upsert_entry(
     path: &Path,
     runtime: &crate::models::Runtime,
     manifest: &McpManifest,
-) -> AppResult<()> {
+) -> AppResult<Vec<String>> {
     let mut doc = load_or_empty(path, runtime)?;
     let servers = ensure_mcp_servers(&mut doc)?;
     if let Some(existing) = servers.get(&manifest.name) {
@@ -84,6 +84,19 @@ pub fn upsert_entry(
 
     let mut table = Table::new();
     table.decor_mut().set_prefix(MANAGED_PREFIX);
+
+    // Source-specific keys (cwd, bearer_token_env_var, timeouts …) come back
+    // verbatim when the entry was imported from a Codex config.
+    let mut dropped = Vec::new();
+    if manifest.extra_format.as_deref() == Some(crate::mcp_fields::FORMAT_TOML) {
+        for (key, value) in &manifest.extra {
+            if let Some(item) = crate::mcp_fields::json_to_toml_item(value) {
+                table.insert(key, item);
+            }
+        }
+    } else {
+        dropped.extend(manifest.extra.keys().cloned());
+    }
 
     if manifest.is_remote() {
         let url = manifest
@@ -133,7 +146,7 @@ pub fn upsert_entry(
     }
 
     servers.insert(&manifest.name, Item::Table(table));
-    write_doc(path, runtime, &doc)
+    write_doc(path, runtime, &doc).map(|()| dropped)
 }
 
 pub fn key_blocked(path: &Path, runtime: &crate::models::Runtime, name: &str) -> AppResult<()> {
@@ -277,6 +290,7 @@ url = "https://example.com/manual"
                 headers,
                 auth_type: Some("bearer".into()),
                 auth_hint: None,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -339,6 +353,7 @@ command = \"keep-me\"
                 headers: HashMap::new(),
                 auth_type: Some("none".into()),
                 auth_hint: None,
+                ..Default::default()
             },
         )
         .unwrap_err();

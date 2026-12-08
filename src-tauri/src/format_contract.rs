@@ -12,8 +12,8 @@
 //! `~/.claude.json`.
 
 use crate::apply;
-use crate::import_asset::save_mcp_to;
-use crate::models::{AgentKind, ApplyStatus, AssetInfo, AssetKind, McpManifest, Runtime};
+use crate::import_asset::{import_mcp_to, save_mcp_to};
+use crate::models::{status_code, AgentKind, ApplyStatus, AssetInfo, AssetKind, McpManifest, Runtime};
 use crate::scan;
 use serde_json::{json, Value};
 use std::fs;
@@ -39,6 +39,7 @@ fn library_http() -> McpManifest {
         headers,
         auth_type: Some("bearer".into()),
         auth_hint: None,
+        ..Default::default()
     }
 }
 
@@ -61,6 +62,14 @@ fn disable(repo: &Path, project: &Path, agent: AgentKind) {
     let asset = library_asset(repo);
     let toggle = apply::apply_asset(repo, &asset, &agent, &Runtime::Native, Some(project), false);
     assert_eq!(toggle.status, ApplyStatus::Off, "{:?}", toggle.message);
+}
+
+fn mcp_asset(repo: &Path, name: &str) -> AssetInfo {
+    scan::scan_repo(repo)
+        .unwrap()
+        .into_iter()
+        .find(|asset| asset.kind == AssetKind::Mcp && asset.name == name)
+        .unwrap_or_else(|| panic!("missing mcp {name}"))
 }
 
 fn layout() -> (tempfile::TempDir, PathBuf, PathBuf) {
@@ -267,4 +276,133 @@ fn pi_sample_keeps_stdio_env_and_http_description() {
     let value: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
     assert!(value["mcpServers"].get("library-http").is_none());
     assert!(value["mcpServers"].get("docs").is_some());
+}
+
+#[test]
+fn imported_codex_toml_round_trips_fields_this_tool_does_not_model() {
+    let (tmp, repo, project) = layout();
+    let source = tmp.path().join("config.toml");
+    fs::write(&source, CODEX_SAMPLE).unwrap();
+    let imported = import_mcp_to(&repo, &source, false).unwrap();
+    assert_eq!(imported.len(), 2);
+    assert!(imported.iter().all(|entry| !entry.disabled));
+
+    // Fresh target so no unmanaged entry of the same name blocks the write.
+    let target = project.join(".codex").join("config.toml");
+    fs::create_dir_all(target.parent().unwrap()).unwrap();
+
+    for name in ["docs", "github"] {
+        let asset = mcp_asset(&repo, name);
+        let toggle = apply::apply_asset(
+            &repo,
+            &asset,
+            &AgentKind::Codex,
+            &Runtime::Native,
+            Some(&project),
+            true,
+        );
+        assert_eq!(toggle.status, ApplyStatus::On, "{:?}", toggle.message);
+        assert!(toggle.code.is_none(), "{:?}", toggle.code);
+    }
+
+    let doc = fs::read_to_string(&target)
+        .unwrap()
+        .parse::<DocumentMut>()
+        .unwrap();
+    let docs = doc["mcp_servers"]["docs"].as_table().unwrap();
+    assert_eq!(docs["command"].as_str(), Some("docs-server"));
+    assert_eq!(
+        docs["args"].as_array().map(|args| args.len()),
+        Some(2)
+    );
+    assert_eq!(docs["cwd"].as_str(), Some("/tmp/docs-server"));
+    assert_eq!(docs["env"]["API_KEY"].as_str(), Some("value"));
+
+    let github = doc["mcp_servers"]["github"].as_table().unwrap();
+    assert_eq!(
+        github["url"].as_str(),
+        Some("https://github-mcp.example.com/mcp")
+    );
+    assert_eq!(
+        github["bearer_token_env_var"].as_str(),
+        Some("GITHUB_TOKEN")
+    );
+    assert_eq!(github["http_headers"]["X-Example"].as_str(), Some("value"));
+    assert_eq!(
+        github["env_http_headers"]["X-Auth"].as_str(),
+        Some("AUTH_ENV")
+    );
+}
+
+#[test]
+fn imported_cursor_json_keeps_env_file_and_auth() {
+    let (tmp, repo, project) = layout();
+    let source = tmp.path().join("mcp.json");
+    fs::write(&source, CURSOR_SAMPLE).unwrap();
+    import_mcp_to(&repo, &source, false).unwrap();
+
+    let target = project.join(".cursor").join("mcp.json");
+    fs::create_dir_all(target.parent().unwrap()).unwrap();
+
+    for name in ["local-docs", "remote-api"] {
+        let asset = mcp_asset(&repo, name);
+        let toggle = apply::apply_asset(
+            &repo,
+            &asset,
+            &AgentKind::Cursor,
+            &Runtime::Native,
+            Some(&project),
+            true,
+        );
+        assert_eq!(toggle.status, ApplyStatus::On, "{:?}", toggle.message);
+        assert!(toggle.code.is_none(), "{:?}", toggle.code);
+    }
+
+    let value: Value = serde_json::from_str(&fs::read_to_string(&target).unwrap()).unwrap();
+    assert_eq!(value["mcpServers"]["local-docs"]["envFile"], json!(".env"));
+    assert_eq!(
+        value["mcpServers"]["local-docs"]["env"]["API_KEY"],
+        json!("value")
+    );
+    assert_eq!(value["mcpServers"]["local-docs"]["_agentSync"], json!(true));
+    assert_eq!(
+        value["mcpServers"]["remote-api"]["auth"]["CLIENT_ID"],
+        json!("client-id")
+    );
+    assert_eq!(
+        value["mcpServers"]["remote-api"]["auth"]["scopes"],
+        json!(["read", "write"])
+    );
+    assert_eq!(
+        value["mcpServers"]["remote-api"]["headers"]["API_KEY"],
+        json!("value")
+    );
+}
+
+#[test]
+fn codex_only_fields_are_reported_when_applied_to_a_json_target() {
+    let (tmp, repo, project) = layout();
+    let source = tmp.path().join("config.toml");
+    fs::write(&source, CODEX_SAMPLE).unwrap();
+    import_mcp_to(&repo, &source, false).unwrap();
+
+    let asset = mcp_asset(&repo, "docs");
+    let toggle = apply::apply_asset(
+        &repo,
+        &asset,
+        &AgentKind::Claude,
+        &Runtime::Native,
+        Some(&project),
+        true,
+    );
+    assert_eq!(toggle.status, ApplyStatus::On, "{:?}", toggle.message);
+    assert_eq!(
+        toggle.code.as_deref(),
+        Some(status_code::MCP_FIELDS_DROPPED)
+    );
+
+    let value: Value =
+        serde_json::from_str(&fs::read_to_string(project.join(".mcp.json")).unwrap()).unwrap();
+    assert_eq!(value["mcpServers"]["docs"]["command"], json!("docs-server"));
+    assert!(value["mcpServers"]["docs"].get("cwd").is_none());
 }

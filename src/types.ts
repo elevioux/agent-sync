@@ -34,6 +34,9 @@ export interface McpManifest {
   headers?: Record<string, string>;
   auth_type?: string | null;
   auth_hint?: string | null;
+  /** Source-specific keys kept verbatim; only replayed to a same-format target. */
+  extra?: Record<string, unknown>;
+  extra_format?: string | null;
 }
 
 /** Agent-side asset not managed by Agent Sync (display only). */

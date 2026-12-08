@@ -119,9 +119,27 @@ pub fn import_mcp(
     replace: bool,
 ) -> AppResult<Vec<AssetInfo>> {
     let source = PathBuf::from(source_path.trim());
-    import_asset::import_mcp(&source, replace)?;
+    let imported = import_asset::import_mcp(&source, replace)?;
     let repo = store.repo_path()?;
-    scan::scan_repo(&repo)
+    let assets = scan::scan_repo(&repo)?;
+    // Sources that mark an entry as disabled land in the library switched off.
+    let disabled: Vec<String> = imported
+        .iter()
+        .filter(|entry| entry.disabled)
+        .map(|entry| entry.name.clone())
+        .collect();
+    if !disabled.is_empty() {
+        store.update(|state| {
+            for asset in assets
+                .iter()
+                .filter(|asset| asset.kind == AssetKind::Mcp && disabled.contains(&asset.name))
+            {
+                state.library_enabled.insert(asset.id.clone(), false);
+            }
+            Ok(())
+        })?;
+    }
+    Ok(assets)
 }
 
 #[tauri::command(rename_all = "snake_case")]

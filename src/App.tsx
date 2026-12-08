@@ -339,7 +339,7 @@ function AppShell() {
       const selected = await open({
         multiple: false,
         directory: false,
-        filters: [{ name: "MCP JSON", extensions: ["json"] }],
+        filters: [{ name: "MCP JSON / Codex TOML", extensions: ["json", "toml"] }],
       });
       if (!selected || Array.isArray(selected)) return;
       setBusy(true);

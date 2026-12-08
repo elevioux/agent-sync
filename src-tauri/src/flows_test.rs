@@ -40,6 +40,7 @@ fn flow_import_scan_apply_skill_and_mcp() {
             headers: Default::default(),
             auth_type: Some("none".into()),
             auth_hint: None,
+            ..Default::default()
         },
         false,
     )

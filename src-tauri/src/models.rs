@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use serde_json::Value;
+use std::collections::{BTreeMap, HashMap};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
@@ -60,6 +61,7 @@ pub mod status_code {
     pub const SKILL_TARGET_UNMANAGED: &str = "skill_target_unmanaged";
     pub const MCP_TARGET_UNMANAGED: &str = "mcp_target_unmanaged";
     pub const MCP_AUTH_FOLLOWUP: &str = "mcp_auth_followup";
+    pub const MCP_FIELDS_DROPPED: &str = "mcp_fields_dropped";
     pub const PROJECT_MISSING: &str = "project_missing";
     pub const WSL_MNT_SLOW: &str = "wsl_mnt_slow";
 }
@@ -115,6 +117,31 @@ pub struct McpManifest {
     pub auth_type: Option<String>,
     #[serde(default)]
     pub auth_hint: Option<String>,
+    /// Source-specific keys this tool does not model (`envFile`, `cwd`, …).
+    /// Written back only to a target of the same [`Self::extra_format`].
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<String, Value>,
+    /// `json` or `toml` — the format `extra` came from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extra_format: Option<String>,
+}
+
+impl Default for McpManifest {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            transport: None,
+            command: None,
+            args: Vec::new(),
+            env: HashMap::new(),
+            url: None,
+            headers: HashMap::new(),
+            auth_type: None,
+            auth_hint: None,
+            extra: BTreeMap::new(),
+            extra_format: None,
+        }
+    }
 }
 
 impl McpManifest {

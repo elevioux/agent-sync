@@ -1,12 +1,14 @@
 use crate::catalog::{self, CatalogEntry};
 use crate::error::{AppError, AppResult};
 use crate::frontmatter;
+use crate::mcp_fields;
 use crate::models::{AssetKind, McpManifest};
 use crate::path_util;
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use toml_edit::{DocumentMut, Table};
 
 /// Import a skill directory (or a markdown file) into the library.
 pub fn import_skill(source: &Path, replace: bool) -> AppResult<PathBuf> {
@@ -211,22 +213,32 @@ fn sanitize_named(name: &str, kind: &str) -> AppResult<String> {
     Ok(trimmed.to_string())
 }
 
-/// Import a Claude `mcpServers` JSON file into the library.
-pub fn import_mcp(source: &Path, replace: bool) -> AppResult<PathBuf> {
+/// Import an MCP file into the library.
+///
+/// `.toml` files are read as a Codex `config.toml` (`[mcp_servers.*]`); anything
+/// else is read as a JSON `mcpServers` object (Claude / Cursor / Pi).
+pub fn import_mcp(source: &Path, replace: bool) -> AppResult<Vec<ImportedMcp>> {
     let repo = path_util::unified_repo_dir()?;
     import_mcp_to(&repo, source, replace)
 }
 
-pub fn import_mcp_to(repo: &Path, source: &Path, replace: bool) -> AppResult<PathBuf> {
+/// One imported MCP entry and whether its source config marked it disabled.
+#[derive(Debug, Clone)]
+pub struct ImportedMcp {
+    pub name: String,
+    pub disabled: bool,
+}
+
+pub fn import_mcp_to(repo: &Path, source: &Path, replace: bool) -> AppResult<Vec<ImportedMcp>> {
     if !source.is_file() {
-        return Err(AppError::msg("Pick an MCP manifest .json file"));
+        return Err(AppError::msg("Pick an MCP manifest .json or Codex .toml file"));
     }
     let raw = fs::read_to_string(source)?;
-    let manifests = claude_mcp_manifests(&raw)?;
+    let entries = parse_mcp_source(source, &raw)?;
     let mut names = HashSet::new();
     let (catalog, _) = catalog::ensure(repo)?;
-    for manifest in &manifests {
-        let name = sanitize_named(&manifest.name, "MCP name")?;
+    for entry in &entries {
+        let name = sanitize_named(&entry.manifest.name, "MCP name")?;
         if !names.insert(name.clone()) {
             return Err(AppError::msg(format!("Duplicate MCP name '{name}'")));
         }
@@ -241,17 +253,44 @@ pub fn import_mcp_to(repo: &Path, source: &Path, replace: bool) -> AppResult<Pat
             )));
         }
     }
-    let mut written = None;
-    for manifest in &manifests {
-        written = Some(save_mcp_to(repo, manifest, replace)?);
+    if entries.is_empty() {
+        return Err(AppError::msg("mcpServers is empty"));
     }
-    written.ok_or_else(|| AppError::msg("mcpServers is empty"))
+    let mut imported = Vec::new();
+    for entry in &entries {
+        save_mcp_to(repo, &entry.manifest, replace)?;
+        imported.push(ImportedMcp {
+            name: entry.manifest.name.clone(),
+            disabled: entry.disabled,
+        });
+    }
+    Ok(imported)
 }
 
-/// Claude `.mcp.json` / user `mcpServers`: the object key is the server name.
-fn claude_mcp_manifests(raw: &str) -> AppResult<Vec<McpManifest>> {
+/// Dispatch on the file extension: `.toml` is Codex, everything else is JSON.
+fn parse_mcp_source(source: &Path, raw: &str) -> AppResult<Vec<ImportedMcpEntry>> {
+    let is_toml = source
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| ext.eq_ignore_ascii_case("toml"))
+        .unwrap_or(false);
+    if is_toml {
+        codex_toml_entries(raw)
+    } else {
+        json_mcp_entries(raw)
+    }
+}
+
+struct ImportedMcpEntry {
+    manifest: McpManifest,
+    disabled: bool,
+}
+
+/// JSON `mcpServers`: the object key is the server name.
+fn json_mcp_entries(raw: &str) -> AppResult<Vec<ImportedMcpEntry>> {
     let value: Value =
         serde_json::from_str(raw).map_err(|e| AppError::msg(format!("Invalid MCP JSON: {e}")))?;
+
     let servers = value
         .get("mcpServers")
         .and_then(|v| v.as_object())
@@ -282,17 +321,165 @@ fn claude_mcp_manifests(raw: &str) -> AppResult<Vec<McpManifest>> {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string);
-        out.push(McpManifest {
-            name: name.clone(),
-            transport,
-            command,
-            args: json_string_array(entry.get("args"), &format!("MCP '{name}' args"))?,
-            env: json_string_map(entry.get("env"), &format!("MCP '{name}' env"))?,
-            url,
-            headers: json_string_map(entry.get("headers"), &format!("MCP '{name}' headers"))?,
-            auth_type: None,
-            auth_hint: None,
+        let mut extra = BTreeMap::new();
+        for (key, value) in entry {
+            if JSON_KNOWN_KEYS.contains(&key.as_str()) || key == "_agentSync" {
+                continue;
+            }
+            if key == "disabled" || key == "enabled" {
+                continue;
+            }
+            extra.insert(key.clone(), value.clone());
+        }
+        out.push(ImportedMcpEntry {
+            manifest: McpManifest {
+                name: name.clone(),
+                transport,
+                command,
+                args: json_string_array(entry.get("args"), &format!("MCP '{name}' args"))?,
+                env: json_string_map(entry.get("env"), &format!("MCP '{name}' env"))?,
+                url,
+                headers: json_string_map(entry.get("headers"), &format!("MCP '{name}' headers"))?,
+                auth_type: None,
+                auth_hint: None,
+                extra,
+                extra_format: Some(mcp_fields::FORMAT_JSON.into()),
+                ..Default::default()
+            },
+            disabled: json_disabled(entry),
         });
+    }
+    Ok(out)
+}
+
+/// Keys this tool understands in a JSON `mcpServers` entry.
+const JSON_KNOWN_KEYS: &[&str] = &["type", "command", "args", "env", "url", "headers"];
+
+fn json_disabled(entry: &serde_json::Map<String, Value>) -> bool {
+    if let Some(disabled) = entry.get("disabled").and_then(|v| v.as_bool()) {
+        return disabled;
+    }
+    entry
+        .get("enabled")
+        .and_then(|v| v.as_bool())
+        .map(|enabled| !enabled)
+        .unwrap_or(false)
+}
+
+/// Codex `~/.codex/config.toml`: `[mcp_servers.<name>]` tables.
+///
+/// Other top-level tables (`model`, `tui`, `projects` …) are left alone.
+fn codex_toml_entries(raw: &str) -> AppResult<Vec<ImportedMcpEntry>> {
+    let doc = raw
+        .parse::<DocumentMut>()
+        .map_err(|e| AppError::msg(format!("Invalid Codex config.toml: {e}")))?;
+    let Some(servers) = doc.get("mcp_servers").and_then(|item| item.as_table()) else {
+        return Err(AppError::msg(
+            "Codex config.toml must contain a [mcp_servers.*] table",
+        ));
+    };
+    let mut out = Vec::new();
+    for (name, item) in servers.iter() {
+        let table = item
+            .as_table()
+            .ok_or_else(|| AppError::msg(format!("mcp_servers.{name} must be a table")))?;
+        let url = table
+            .get("url")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let command = table
+            .get("command")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let args = match table.get("args") {
+            None => Vec::new(),
+            Some(item) => item
+                .as_array()
+                .ok_or_else(|| AppError::msg(format!("mcp_servers.{name}.args must be an array")))?
+                .iter()
+                .map(|value| {
+                    value.as_str().map(str::to_string).ok_or_else(|| {
+                        AppError::msg(format!("mcp_servers.{name}.args must be strings"))
+                    })
+                })
+                .collect::<AppResult<Vec<String>>>()?,
+        };
+        let env = toml_string_map(table, name, "env")?;
+        let headers = toml_string_map(table, name, "http_headers")?;
+        let auth_hint = table
+            .get("bearer_token_env_var")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let disabled = table
+            .get("enabled")
+            .and_then(|v| v.as_bool())
+            .map(|enabled| !enabled)
+            .unwrap_or(false);
+        let mut extra = BTreeMap::new();
+        for (key, item) in table.iter() {
+            if TOML_KNOWN_KEYS.contains(&key) || key == "enabled" {
+                continue;
+            }
+            if let Some(value) = mcp_fields::toml_item_to_json(item) {
+                extra.insert(key.to_string(), value);
+            }
+        }
+        out.push(ImportedMcpEntry {
+            manifest: McpManifest {
+                name: name.to_string(),
+                transport: Some(if url.is_some() { "http" } else { "stdio" }.into()),
+                command,
+                args,
+                env,
+                url,
+                headers,
+                auth_type: None,
+                auth_hint,
+                extra,
+                extra_format: Some(mcp_fields::FORMAT_TOML.into()),
+            },
+            disabled,
+        });
+    }
+    out.sort_by(|a, b| a.manifest.name.cmp(&b.manifest.name));
+    Ok(out)
+}
+
+/// Keys this tool understands in a Codex `[mcp_servers.*]` table.
+const TOML_KNOWN_KEYS: &[&str] = &["command", "args", "env", "url", "http_headers"];
+
+fn toml_string_map(table: &Table, name: &str, key: &str) -> AppResult<HashMap<String, String>> {
+    let Some(item) = table.get(key) else {
+        return Ok(HashMap::new());
+    };
+    let inline = item.as_inline_table();
+    if let Some(inline) = inline {
+        let mut out = HashMap::new();
+        for (k, v) in inline.iter() {
+            let text = v.as_str().ok_or_else(|| {
+                AppError::msg(format!("mcp_servers.{name}.{key}.{k} must be a string"))
+            })?;
+            out.insert(k.to_string(), text.to_string());
+        }
+        return Ok(out);
+    }
+    let Some(table) = item.as_table() else {
+        return Err(AppError::msg(format!(
+            "mcp_servers.{name}.{key} must be a table"
+        )));
+    };
+    let mut out = HashMap::new();
+    for (k, v) in table.iter() {
+        let text = v.as_str().ok_or_else(|| {
+            AppError::msg(format!("mcp_servers.{name}.{key}.{k} must be a string"))
+        })?;
+        out.insert(k.to_string(), text.to_string());
     }
     Ok(out)
 }
@@ -418,7 +605,7 @@ pub fn rewrite_mcp_asset(
     asset_id: &str,
     manifest: &McpManifest,
 ) -> AppResult<(PathBuf, String, String)> {
-    let prepared = prepare_mcp_manifest(manifest)?;
+    let mut prepared = prepare_mcp_manifest(manifest)?;
     let catalog = catalog::load(repo)?;
     let entry = catalog
         .assets
@@ -438,6 +625,16 @@ pub fn rewrite_mcp_asset(
         )));
     }
     let dest = repo.join(&entry.path);
+    // Edit dialogs only submit the modeled fields; keep source-specific ones.
+    if prepared.extra.is_empty() && prepared.extra_format.is_none() {
+        if let Some(current) = fs::read_to_string(&dest)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<McpManifest>(&raw).ok())
+        {
+            prepared.extra = current.extra;
+            prepared.extra_format = current.extra_format;
+        }
+    }
     write_mcp_file(&dest, &prepared)?;
     if prepared.name != old_name {
         catalog::set_name(repo, asset_id, &prepared.name)?;
@@ -807,6 +1004,7 @@ mod tests {
             headers: Default::default(),
             auth_type: Some("none".into()),
             auth_hint: None,
+            ..Default::default()
         };
         let dest = save_mcp_to(repo, &manifest, false).unwrap();
         assert_eq!(dest, mcp_file(repo, "demo"));
@@ -896,6 +1094,127 @@ mod tests {
     }
 
     #[test]
+    fn import_codex_toml_reads_mcp_servers_tables() {
+        let staging = tempfile::tempdir().unwrap();
+        let repo = staging.path();
+        let source = staging.path().join("config.toml");
+        fs::write(
+            &source,
+            r#"model = "gpt-5.1-codex"
+
+[mcp_servers.docs]
+enabled = false
+command = "docs-server"
+args = ["--port", "4000"]
+cwd = "/tmp/docs"
+startup_timeout_sec = 20
+
+[mcp_servers.github]
+url = "https://github-mcp.example.com/mcp"
+bearer_token_env_var = "GITHUB_TOKEN"
+env_http_headers = { "X-Auth" = "AUTH_ENV" }
+"#,
+        )
+        .unwrap();
+
+        let imported = import_mcp_to(repo, &source, false).unwrap();
+        assert_eq!(imported.len(), 2);
+        assert!(imported.iter().any(|e| e.name == "docs" && e.disabled));
+        assert!(imported.iter().any(|e| e.name == "github" && !e.disabled));
+
+        let docs: McpManifest =
+            serde_json::from_str(&fs::read_to_string(mcp_file(repo, "docs")).unwrap()).unwrap();
+        assert_eq!(docs.transport.as_deref(), Some("stdio"));
+        assert_eq!(docs.command.as_deref(), Some("docs-server"));
+        assert_eq!(docs.args, vec!["--port".to_string(), "4000".to_string()]);
+        assert_eq!(docs.extra_format.as_deref(), Some("toml"));
+        assert_eq!(
+            docs.extra.get("cwd").and_then(|v| v.as_str()),
+            Some("/tmp/docs")
+        );
+        assert_eq!(
+            docs.extra.get("startup_timeout_sec").and_then(|v| v.as_i64()),
+            Some(20)
+        );
+        // `enabled` maps to the library switch, it is not stored as a field.
+        assert!(docs.extra.get("enabled").is_none());
+
+        let github: McpManifest =
+            serde_json::from_str(&fs::read_to_string(mcp_file(repo, "github")).unwrap()).unwrap();
+        assert_eq!(github.transport.as_deref(), Some("http"));
+        assert_eq!(github.auth_hint.as_deref(), Some("GITHUB_TOKEN"));
+        assert!(github.headers.is_empty());
+        assert_eq!(
+            github
+                .extra
+                .get("env_http_headers")
+                .and_then(|v| v.get("X-Auth"))
+                .and_then(|v| v.as_str()),
+            Some("AUTH_ENV")
+        );
+        assert_eq!(
+            github
+                .extra
+                .get("bearer_token_env_var")
+                .and_then(|v| v.as_str()),
+            Some("GITHUB_TOKEN")
+        );
+    }
+
+    #[test]
+    fn import_json_keeps_unmanaged_fields_and_disabled_flag() {
+        let staging = tempfile::tempdir().unwrap();
+        let repo = staging.path();
+        let source = staging.path().join("mcp.json");
+        fs::write(
+            &source,
+            r#"{
+              "mcpServers": {
+                "local-docs": {
+                  "command": "npx",
+                  "args": ["-y", "mcp-server"],
+                  "envFile": ".env",
+                  "disabled": true,
+                  "_agentSync": true
+                },
+                "remote-api": {
+                  "url": "http://localhost:3000/mcp",
+                  "auth": { "CLIENT_ID": "cid", "scopes": ["read"] }
+                }
+              }
+            }"#,
+        )
+        .unwrap();
+
+        let imported = import_mcp_to(repo, &source, false).unwrap();
+        assert!(imported.iter().any(|e| e.name == "local-docs" && e.disabled));
+        assert!(imported.iter().any(|e| e.name == "remote-api" && !e.disabled));
+
+        let local: McpManifest =
+            serde_json::from_str(&fs::read_to_string(mcp_file(repo, "local-docs")).unwrap())
+                .unwrap();
+        assert_eq!(local.extra_format.as_deref(), Some("json"));
+        assert_eq!(
+            local.extra.get("envFile").and_then(|v| v.as_str()),
+            Some(".env")
+        );
+        assert!(local.extra.get("disabled").is_none());
+        assert!(local.extra.get("_agentSync").is_none());
+
+        let remote: McpManifest =
+            serde_json::from_str(&fs::read_to_string(mcp_file(repo, "remote-api")).unwrap())
+                .unwrap();
+        assert_eq!(
+            remote
+                .extra
+                .get("auth")
+                .and_then(|v| v.get("CLIENT_ID"))
+                .and_then(|v| v.as_str()),
+            Some("cid")
+        );
+    }
+
+    #[test]
     fn save_remote_http_mcp_manifest() {
         let staging = tempfile::tempdir().unwrap();
         let repo = staging.path();
@@ -914,6 +1233,7 @@ mod tests {
                 headers,
                 auth_type: Some("api_key".into()),
                 auth_hint: None,
+                ..Default::default()
             },
             false,
         )
@@ -939,6 +1259,7 @@ mod tests {
                 headers: Default::default(),
                 auth_type: None,
                 auth_hint: None,
+                ..Default::default()
             },
             false,
         )
@@ -964,6 +1285,7 @@ mod tests {
                 headers,
                 auth_type: Some("bearer".into()),
                 auth_hint: None,
+                ..Default::default()
             },
             false,
         )

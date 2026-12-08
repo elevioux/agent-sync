@@ -177,6 +177,7 @@ export const zh = {
     skillTargetUnmanaged: "目标位置已有同名 Skill 且不是本工具管理的，没有覆盖",
     mcpTargetUnmanaged: "目标配置已有同名 MCP 且不是本工具写入的，没有覆盖",
     mcpAuthFollowup: "配置已写入，还需要在 Agent 里补上访问令牌",
+    mcpFieldsDropped: "已写入，但部分字段不能带到这个 Agent（配置格式不同），已省略",
     projectMissing: "项目文件夹不存在了，请重新添加",
     wslMntSlow: "目标在 /mnt 下（Windows 盘符），写入会比较慢",
   },
@@ -361,6 +362,8 @@ export const en: Messages = {
     mcpTargetUnmanaged:
       "A MCP with the same name is already in the config; not overwritten",
     mcpAuthFollowup: "Config written — add the access token in the agent",
+    mcpFieldsDropped:
+      "Written — some fields do not exist in this agent's config format and were skipped",
     projectMissing: "The project folder no longer exists; add it again",
     wslMntSlow: "The target lives under /mnt (a Windows drive); writes are slower",
   },

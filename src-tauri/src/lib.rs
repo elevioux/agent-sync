@@ -7,6 +7,7 @@ mod discover;
 mod error;
 mod frontmatter;
 mod import_asset;
+mod mcp_fields;
 mod models;
 mod path_util;
 mod runtime;
