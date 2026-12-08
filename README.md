@@ -24,6 +24,48 @@ Skill import accepts multiple folders at once. Each folder must contain a valid 
 
 If `state.json` cannot be parsed the app refuses to start and leaves the file untouched instead of silently resetting your configuration.
 
+## Release
+
+Pushing a `v*` tag builds the Windows installers on CI and opens a **draft** release.
+
+1. Bump the version everywhere with one command:
+
+   ```powershell
+   npm run version:set 0.1.1
+   ```
+
+   It rewrites `package.json`, `package-lock.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock` and `src-tauri/tauri.conf.json`. Commit the result — the release job fails if the pushed tag, `package.json`, `Cargo.toml` and `tauri.conf.json` disagree.
+2. Commit, then push the tag:
+
+   ```powershell
+   git commit -am "release: v0.1.1"
+   git push
+   git tag v0.1.1
+   git push origin v0.1.1
+   ```
+
+3. `Release` runs `verify` first — the same gate as CI (`.github/workflows/check.yml`, i.e. `npm run check`) — and only then builds `nsis` + `msi` and creates the draft. A failing check means no installers are built. Download the installer, install it once, then publish the release.
+4. To rebuild an existing tag, run the `Release` workflow manually with the tag as input. The installers are also kept as a workflow artifact for 30 days.
+
+No repository setting change is needed: the workflow declares its own `contents: write` permission for the build job only. If your organization restricts workflow permissions to read-only, allow writes for this workflow.
+
+### Local build
+
+```powershell
+npm run tauri build
+```
+
+Artifacts:
+
+- `src-tauri/target/release/bundle/nsis/Agent Sync_<version>_x64-setup.exe`
+- `src-tauri/target/release/bundle/msi/Agent Sync_<version>_x64_en-US.msi`
+
+### Signing and updates
+
+Releases are unsigned. Windows SmartScreen may show "Windows protected your PC" on the first download — **More info → Run anyway**. Reputation is tracked per file hash, so a version stops warning once enough people have run it, and unsigned builds start from zero on every new version. See [SmartScreen reputation](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation).
+
+Automatic updates are not wired up; users install new versions manually.
+
 ## Automated checks (run before manual UI testing)
 
 ```powershell

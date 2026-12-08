@@ -25,3 +25,6 @@ dist-ssr
 *.sw?
 
 ENV.md
+
+# Local agent notes and plans
+.agents

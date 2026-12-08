@@ -1,0 +1,101 @@
+name: Release
+
+# Push a version tag to build and publish installers:
+#   npm run version:set 0.1.1
+#   git commit -am "release: v0.1.1" && git push
+#   git tag v0.1.1 && git push origin v0.1.1
+#
+# `verify` runs the same gate as CI; `build` only starts when it passes.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to (re)build, e.g. v0.1.0"
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ github.event.inputs.tag || github.ref_name }}
+
+jobs:
+  verify:
+    uses: ./.github/workflows/check.yml
+
+  build:
+    name: Build Windows installers
+    needs: verify
+    runs-on: windows-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - run: npm ci
+
+      - name: Tag matches this commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          git tag --points-at HEAD | sort | sed 's/^/tags at HEAD: /'
+          git tag --points-at HEAD | grep -qx "$TAG" || {
+            echo "::error::HEAD is not tagged $TAG (see the list above)"; exit 1;
+          }
+
+      # The installer filename lies about its contents if these disagree.
+      - name: Versions agree
+        shell: bash
+        run: |
+          set -euo pipefail
+          NPM=$(node -p "require('./package.json').version")
+          CARGO=$(node -p "require('fs').readFileSync('src-tauri/Cargo.toml','utf8').match(/\[package\][\s\S]*?\nversion = \"([^\"]+)\"/)[1]")
+          CONF=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          echo "tag=$TAG package=$NPM cargo=$CARGO conf=$CONF"
+          test "$TAG" = "v$NPM"  || { echo "::error::tag $TAG != package.json v$NPM"; exit 1; }
+          test "$NPM" = "$CARGO" || { echo "::error::package.json $NPM != Cargo.toml $CARGO"; exit 1; }
+          test "$NPM" = "$CONF"  || { echo "::error::package.json $NPM != tauri.conf.json $CONF"; exit 1; }
+
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ env.TAG }}
+          releaseName: "Agent Sync ${{ env.TAG }}"
+          releaseDraft: true
+          prerelease: false
+          generateReleaseNotes: true
+          args: --target x86_64-pc-windows-msvc
+
+      # Keep the binaries reachable even if the release step is later deleted.
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: installers-${{ env.TAG }}
+          if-no-files-found: warn
+          retention-days: 30
+          path: |
+            src-tauri/target/**/bundle/nsis/*.exe
+            src-tauri/target/**/bundle/msi/*.msi

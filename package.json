@@ -17,6 +17,7 @@
     "test:ipc": "node scripts/check-command-ipc.mjs",
     "test": "npm run test:ipc && npm run test:frontend && npm run test:rust",
     "check": "npm run typecheck && npm run test",
+    "version:set": "node scripts/set-version.mjs",
     "test:watch": "vitest"
   },
   "dependencies": {

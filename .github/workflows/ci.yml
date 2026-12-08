@@ -1,18 +1,19 @@
 name: CI
 
+# Quality gate for every branch and PR. The actual steps live in check.yml so
+# the release pipeline runs the exact same gate before packaging.
+
 on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   check:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: npm
-      - uses: dtolnay/rust-toolchain@stable
-      - run: npm ci
-      - run: npm run check
+    uses: ./.github/workflows/check.yml
