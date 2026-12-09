@@ -39,6 +39,7 @@ function AppShell() {
   const [platform, setPlatform] = useState<PlatformInfo | null>(null);
   const [distros, setDistros] = useState<string[]>([]);
   const [state, setState] = useState<AppState>({ agents: [], projects: [] });
+  const [loaded, setLoaded] = useState(false);
   const [assets, setAssets] = useState<AssetInfo[]>([]);
   const [assetTab, setAssetTab] = useState<AssetKind>("skill");
   const [projectAssetTab, setProjectAssetTab] = useState<AssetKind>("skill");
@@ -74,21 +75,29 @@ function AppShell() {
   const bootstrap = useCallback(async () => {
     try {
       setError(null);
-      const [platformInfo, appState] = await Promise.all([
-        api.getPlatform(),
+      // Only what the first screen needs is awaited: the asset list. WSL
+      // discovery spawns `wsl.exe` (seconds on a cold service) and only feeds
+      // the add-agent dialog, so it must not hold up the library.
+      const [appState, nextAssets] = await Promise.all([
         api.getState(),
+        api.scanAssets(),
       ]);
-      setPlatform(platformInfo);
       setState(appState);
-      if (platformInfo.is_windows) {
-        setDistros(await api.listWslDistros());
-      }
-      await refreshAssets();
+      setAssets(nextAssets);
       if (appState.projects[0]) setSelectedProjectId(appState.projects[0].id);
     } catch (e) {
       setError(String(e));
+    } finally {
+      setLoaded(true);
     }
-  }, [refreshAssets]);
+    void api
+      .getPlatform()
+      .then((info) => {
+        setPlatform(info);
+        if (info.is_windows) return api.listWslDistros().then(setDistros);
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     void bootstrap();
@@ -591,6 +600,7 @@ function AppShell() {
         {view === "library" && (
           <LibraryView
             assets={assets}
+            loading={!loaded}
             assetTab={assetTab}
             onAssetTabChange={setAssetTab}
             busy={busy}

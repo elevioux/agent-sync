@@ -6,6 +6,7 @@ use crate::path_util::{ensure_parent, path_for_runtime};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Mutex, OnceLock};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LinkProbe {
@@ -14,10 +15,34 @@ pub enum LinkProbe {
     Other,
 }
 
+/// Distro enumeration spawns `wsl.exe`, which can take seconds when the WSL
+/// service is cold. Cache it for the process lifetime: nothing here needs to
+/// observe a distro installed while the app is running.
+static DISTRO_CACHE: OnceLock<Mutex<Option<Vec<String>>>> = OnceLock::new();
+
+fn distro_cache() -> &'static Mutex<Option<Vec<String>>> {
+    DISTRO_CACHE.get_or_init(|| Mutex::new(None))
+}
+
 pub fn list_wsl_distros() -> AppResult<Vec<String>> {
     if !cfg!(windows) {
         return Ok(vec![]);
     }
+    if let Some(cached) = distro_cache()
+        .lock()
+        .ok()
+        .and_then(|guard| guard.clone())
+    {
+        return Ok(cached);
+    }
+    let distros = query_wsl_distros()?;
+    if let Ok(mut guard) = distro_cache().lock() {
+        *guard = Some(distros.clone());
+    }
+    Ok(distros)
+}
+
+fn query_wsl_distros() -> AppResult<Vec<String>> {
     let output = Command::new("wsl")
         .args(["-l", "-q"])
         .output()

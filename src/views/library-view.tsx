@@ -39,6 +39,7 @@ const emptyKey = {
 
 export function LibraryView({
   assets,
+  loading,
   assetTab,
   onAssetTabChange,
   busy,
@@ -58,6 +59,8 @@ export function LibraryView({
   onDismissImport,
 }: {
   assets: AssetInfo[];
+  /** First load in flight: show a skeleton, never an empty state. */
+  loading?: boolean;
   assetTab: AssetKind;
   onAssetTabChange: (kind: AssetKind) => void;
   busy: boolean;
@@ -219,8 +222,23 @@ export function LibraryView({
         </div>
       )}
 
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        {listed.length === 0 ? (
+      <div
+        className="min-h-0 flex-1 overflow-y-auto"
+        aria-busy={loading || undefined}
+      >
+        {loading ? (
+          <div className="border-t-0">
+            {Array.from({ length: 5 }).map((_, index) => (
+              <div
+                key={index}
+                className="flex items-center gap-3 border-b border-line px-4 py-3"
+              >
+                <span className="size-4 shrink-0 animate-pulse rounded-sm bg-line" />
+                <span className="h-3 w-40 animate-pulse rounded-sm bg-line" />
+              </div>
+            ))}
+          </div>
+        ) : listed.length === 0 ? (
           query.trim() ? (
             <EmptyState
               icon={<KindIcon kind={assetTab} size={16} />}
