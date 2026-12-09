@@ -30,6 +30,18 @@
     "publisher": "elevioux",
     "copyright": "Copyright © 2026 elevioux",
     "shortDescription": "Unified skill / MCP / rule sync for coding agents",
+    "windows": {
+      "nsis": {
+        "languages": [
+          "English",
+          "SimpChinese"
+        ],
+        "customLanguageFiles": {
+          "English": "nsis/languages/English.nsh",
+          "SimpChinese": "nsis/languages/ChineseSimplified.nsh"
+        }
+      }
+    },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
