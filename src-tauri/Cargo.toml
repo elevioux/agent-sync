@@ -1,6 +1,6 @@
 [package]
 name = "agent-sync"
-version = "0.1.0"
+version = "0.1.1"
 description = "Unified skill/MCP/rule sync for coding agents"
 authors = ["elevioux"]
 edition = "2021"

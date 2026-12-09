@@ -1,13 +1,14 @@
 {
   "name": "agent-sync",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
     "tauri": "tauri",
+    "dev:isolated": "tauri dev --config src-tauri/tauri.dev.conf.json",
     "typecheck": "tsc --noEmit",
     "test:unit": "vitest run src/ipc.contract.test.ts src/types.test.ts src/rules.test.ts src/i18n/messages.test.ts src/lib/mcp-form.test.ts",
     "test:component": "vitest run src/App.flow.test.tsx",

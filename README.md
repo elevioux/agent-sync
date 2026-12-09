@@ -18,6 +18,18 @@ npm install
 npm run tauri dev
 ```
 
+| Command | What runs | App state |
+|---|---|---|
+| `npm run dev` | Vite only — open http://localhost:1420 in a browser. No Tauri shell, so every IPC call fails. | none |
+| `npm run tauri dev` | The real desktop app (debug build + Vite). | `com.elevioux.agent-sync` — **shared with the installed release**, so both instances overwrite each other's `state.json` |
+| `npm run dev:isolated` | Same app, but `--config src-tauri/tauri.dev.conf.json` overrides the identifier to `com.elevioux.agent-sync.dev`. | its own `state.json` and WebView2 cache, safe to run next to the installed release |
+
+All three read the same asset library (`~/.agent-sync`). To start the isolated dev instance with a copy of your current setup:
+
+```powershell
+Copy-Item "$env:APPDATA\com.elevioux.agent-sync\state.json" "$env:APPDATA\com.elevioux.agent-sync.dev\state.json" -Force
+```
+
 Assets live in `~/.agent-sync` (`skills/`, `rules/`, `mcp/`), indexed by `catalog.json`. On first launch the folder is created automatically. App state (added agents and projects, toggles, library switches) lives in the OS app-data directory as `state.json`; it is separate from the library.
 
 Skill import accepts multiple folders at once. Each folder must contain a valid `SKILL.md`: frontmatter with `name` and `description`, a valid lowercase hyphenated name (max 64), and a description up to 1024 characters. Invalid skills are rejected individually and the rest of the batch continues.
