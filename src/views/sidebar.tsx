@@ -11,6 +11,9 @@ import {
   UserRound,
 } from "lucide-react";
 import { useI18n } from "../i18n";
+import { getVersion } from "@tauri-apps/api/app";
+import { revealItemInDir } from "@tauri-apps/plugin-opener";
+import { api } from "../api";
 import { copyText } from "../rules";
 import { useTheme, type ThemeMode } from "../theme";
 import type { ProjectTarget } from "../types";
@@ -70,6 +73,37 @@ export function Sidebar({
     try {
       await copyText(repoPath);
       toast.success(t("nav.copied"));
+    } catch {
+      toast.error(String(t("agent.copyFailed")));
+    }
+  }
+
+  /** Support flow: point the user at the log file instead of describing paths. */
+  async function openLogs() {
+    try {
+      const dir = await api.getLogDir();
+      if (!dir) throw new Error("no log dir");
+      await revealItemInDir(dir);
+    } catch {
+      toast.error(String(t("nav.logsUnavailable")));
+    }
+  }
+
+  async function copyDiagnostics() {
+    try {
+      const [version, platform, logDir] = await Promise.all([
+        getVersion(),
+        api.getPlatform().catch(() => null),
+        api.getLogDir().catch(() => null),
+      ]);
+      const details = [
+        `Agent Sync ${version}`,
+        `os=${platform?.os ?? "?"} windows=${platform?.is_windows ?? "?"}`,
+        `locale=${locale} theme=${mode}`,
+        `logDir=${logDir ?? "unavailable"}`,
+      ].join("\n");
+      await copyText(details);
+      toast.success(t("nav.diagnosticsCopied"));
     } catch {
       toast.error(String(t("agent.copyFailed")));
     }
@@ -242,6 +276,16 @@ export function Sidebar({
               label: "English",
               checked: locale === "en",
               onSelect: () => setLocale("en"),
+            },
+            { separator: true as const },
+            { heading: t("nav.diagnostics") },
+            {
+              label: t("nav.openLogs"),
+              onSelect: () => void openLogs(),
+            },
+            {
+              label: t("nav.copyDiagnostics"),
+              onSelect: () => void copyDiagnostics(),
             },
           ]}
         />

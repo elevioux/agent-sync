@@ -81,7 +81,6 @@ const apiMock: ApiMock = vi.hoisted(() => {
     getPlatform: vi.fn(async () => ({
       os: "windows",
       is_windows: true,
-      wsl_available: true,
     })),
     listWslDistros: vi.fn(async () => ["Ubuntu"]),
     getState: vi.fn(async () => structuredClone(state)),
@@ -343,6 +342,14 @@ describe("App user flows (component)", () => {
     expect(
       screen.getByRole("button", { name: "Import skills" }),
     ).toBeInTheDocument();
+  });
+
+  it("does not enumerate WSL distros on boot", async () => {
+    // A cold `wsl.exe` used to run during the first render and froze input for
+    // seconds, so enumeration must wait for an explicit "add agent" click.
+    render(<App />);
+    await screen.findByRole("heading", { name: "Library" });
+    expect(apiMock.listWslDistros).not.toHaveBeenCalled();
   });
 
   it("Import skill uses dialog path and shows the skill", async () => {
@@ -750,7 +757,7 @@ describe("App user flows (component)", () => {
     await user.click(screen.getByRole("button", { name: "Add agent" }));
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByText("Cursor")).toBeInTheDocument();
-    expect(within(dialog).getByText("Pi (WSL)")).toBeInTheDocument();
+    expect(await within(dialog).findByText("Pi (WSL)")).toBeInTheDocument();
     await user.click(within(dialog).getByText("Pi"));
     await user.click(within(dialog).getByRole("button", { name: "Add" }));
 

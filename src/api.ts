@@ -1,5 +1,6 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { ipcArgs } from "./ipc";
+import { describeError, log } from "./log";
 import type {
   AgentKind,
   AppState,
@@ -16,9 +17,36 @@ import type {
  * Frontend ↔ Rust IPC:
  * Commands use `#[tauri::command(rename_all = "snake_case")]`.
  * Always build args via `ipcArgs` (see ipc.contract.test.ts).
+ *
+ * Every call funnels through `invoke` below so the diagnostics log gets one line
+ * per command with its duration. Arguments are never logged: they can carry skill
+ * and MCP content.
  */
+
+/** A call slower than this is the lead when a report says "the app froze". */
+const SLOW_IPC_MS = 1000;
+
+async function invoke<T>(
+  command: string,
+  args?: Record<string, unknown>,
+): Promise<T> {
+  const started = performance.now();
+  try {
+    const value = await tauriInvoke<T>(command, args);
+    const ms = Math.round(performance.now() - started);
+    if (ms >= SLOW_IPC_MS) log.warn(`ipc ${command} slow: ${ms}ms`);
+    else log.debug(`ipc ${command}: ${ms}ms`);
+    return value;
+  } catch (error) {
+    const ms = Math.round(performance.now() - started);
+    log.error(`ipc ${command} failed after ${ms}ms: ${describeError(error)}`);
+    throw error;
+  }
+}
+
 export const api = {
   getPlatform: () => invoke<PlatformInfo>("get_platform"),
+  getLogDir: () => invoke<string | null>("get_log_dir"),
   listWslDistros: () => invoke<string[]>("list_wsl_distros"),
   getState: () => invoke<AppState>("get_state"),
   scanAssets: () => invoke<AssetInfo[]>("scan_assets"),

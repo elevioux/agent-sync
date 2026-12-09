@@ -221,7 +221,6 @@ impl AppState {
 pub struct PlatformInfo {
     pub os: String,
     pub is_windows: bool,
-    pub wsl_available: bool,
 }
 
 #[cfg(test)]

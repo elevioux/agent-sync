@@ -97,7 +97,6 @@ export function isLibraryEnabled(state: AppState, assetId: string): boolean {
 export interface PlatformInfo {
   os: string;
   is_windows: boolean;
-  wsl_available: boolean;
 }
 
 export const AGENT_LABELS: Record<AgentKind, string> = {

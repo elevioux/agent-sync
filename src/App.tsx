@@ -4,6 +4,7 @@ import { X } from "lucide-react";
 import { api } from "./api";
 import { moveRule } from "./rules";
 import { I18nProvider, useI18n } from "./i18n";
+import { describeError, log } from "./log";
 import { ThemeProvider } from "./theme";
 import { ToastHost, toast } from "./ui/toast";
 import { Sidebar, type ShellView } from "./views/sidebar";
@@ -38,6 +39,9 @@ function AppShell() {
   const [view, setView] = useState<ShellView>("library");
   const [platform, setPlatform] = useState<PlatformInfo | null>(null);
   const [distros, setDistros] = useState<string[]>([]);
+  // WSL enumeration is deferred to the first "add agent" click: a cold wsl.exe
+  // took seconds and, while `get_platform` probed it, froze the first screen.
+  const [distrosRequested, setDistrosRequested] = useState(false);
   const [state, setState] = useState<AppState>({ agents: [], projects: [] });
   const [loaded, setLoaded] = useState(false);
   const [assets, setAssets] = useState<AssetInfo[]>([]);
@@ -92,16 +96,26 @@ function AppShell() {
     }
     void api
       .getPlatform()
-      .then((info) => {
-        setPlatform(info);
-        if (info.is_windows) return api.listWslDistros().then(setDistros);
-      })
-      .catch(() => {});
+      .then(setPlatform)
+      .catch((error) => log.warn(`platform probe failed: ${describeError(error)}`));
   }, []);
 
   useEffect(() => {
     void bootstrap();
   }, [bootstrap]);
+
+  const openAddAgents = useCallback(() => {
+    setAddAgentsOpen(true);
+    if (!platform?.is_windows || distrosRequested) return;
+    setDistrosRequested(true);
+    void api
+      .listWslDistros()
+      .then(setDistros)
+      .catch((error) =>
+        // No WSL is a normal setup, not an error the user must act on.
+        log.warn(`wsl distros unavailable: ${describeError(error)}`),
+      );
+  }, [platform?.is_windows, distrosRequested]);
 
   const selectedAgent = useMemo(() => {
     try {
@@ -568,7 +582,7 @@ function AppShell() {
             : selectedAgentKey
         }
         onSelectAgent={onSelectAgentTarget}
-        onAddAgent={() => setAddAgentsOpen(true)}
+        onAddAgent={openAddAgents}
         projects={state.projects}
         selectedProjectId={selectedProject?.id ?? null}
         onSelectProject={(id) => {
@@ -638,7 +652,7 @@ function AppShell() {
             ruleOrder={state.rule_order}
             onToggle={(assetId, enabled) => void onToggleAgent(assetId, enabled)}
             onRemove={() => void onRemoveAgent()}
-            onAddAgent={() => setAddAgentsOpen(true)}
+            onAddAgent={openAddAgents}
             externalAssets={externalAssets}
             externalError={externalError}
             onRefreshExternal={() => void refreshExternal()}
@@ -675,7 +689,7 @@ function AppShell() {
               void onToggleProject(assetId, enabled)
             }
             onAddProject={() => setAddProjectOpen(true)}
-            onAddAgent={() => setAddAgentsOpen(true)}
+            onAddAgent={openAddAgents}
             onRemove={() => void onRemoveProject()}
             externalAssets={externalAssets}
             externalError={externalError}

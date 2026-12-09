@@ -4,9 +4,11 @@ use crate::models::Runtime;
 use crate::path_util::wsl_windows_path;
 use crate::path_util::{ensure_parent, path_for_runtime};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LinkProbe {
@@ -19,6 +21,75 @@ pub enum LinkProbe {
 /// service is cold. Cache it for the process lifetime: nothing here needs to
 /// observe a distro installed while the app is running.
 static DISTRO_CACHE: OnceLock<Mutex<Option<Vec<String>>>> = OnceLock::new();
+
+/// A cold `wsl.exe -l -q` has been measured at 6s; past this the service is not
+/// answering and waiting longer only hides the problem.
+const DISTRO_LIST_TIMEOUT: Duration = Duration::from_secs(10);
+/// Scripts can move real data (listings, writes), so allow more than a probe.
+const WSL_EXEC_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// `Command::output()` has no timeout: a wedged WSL service blocks the calling
+/// thread forever. Drain the pipes on their own threads (so a chatty child cannot
+/// fill a pipe and deadlock) and give up on the deadline.
+fn run_captured(mut command: Command, timeout: Duration) -> AppResult<Output> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| AppError::msg(format!("Failed to start process: {e}")))?;
+
+    let mut stdout_pipe = child
+        .stdout
+        .take()
+        .ok_or_else(|| AppError::msg("No stdout pipe"))?;
+    let mut stderr_pipe = child
+        .stderr
+        .take()
+        .ok_or_else(|| AppError::msg("No stderr pipe"))?;
+    let stdout_reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout_pipe.read_to_end(&mut buf);
+        buf
+    });
+    let stderr_reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stderr_pipe.read_to_end(&mut buf);
+        buf
+    });
+
+    let started = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if started.elapsed() > timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = stdout_reader.join();
+                    let _ = stderr_reader.join();
+                    log::warn!(
+                        target: "agent_sync::wsl",
+                        "killed a process that exceeded {}s",
+                        timeout.as_secs()
+                    );
+                    return Err(AppError::msg(format!(
+                        "WSL did not answer within {}s; the WSL service may be stuck",
+                        timeout.as_secs()
+                    )));
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(e) => return Err(AppError::msg(format!("Failed to wait for process: {e}"))),
+        }
+    };
+
+    Ok(Output {
+        status,
+        stdout: stdout_reader.join().unwrap_or_default(),
+        stderr: stderr_reader.join().unwrap_or_default(),
+    })
+}
 
 fn distro_cache() -> &'static Mutex<Option<Vec<String>>> {
     DISTRO_CACHE.get_or_init(|| Mutex::new(None))
@@ -43,10 +114,17 @@ pub fn list_wsl_distros() -> AppResult<Vec<String>> {
 }
 
 fn query_wsl_distros() -> AppResult<Vec<String>> {
-    let output = Command::new("wsl")
-        .args(["-l", "-q"])
-        .output()
+    let started = std::time::Instant::now();
+    let mut command = Command::new("wsl");
+    command.args(["-l", "-q"]);
+    let output = run_captured(command, DISTRO_LIST_TIMEOUT)
         .map_err(|e| AppError::msg(format!("Failed to run wsl: {e}")))?;
+    let took = started.elapsed().as_millis();
+    if took >= 1000 {
+        log::warn!(target: "agent_sync::wsl", "wsl -l -q took {took}ms");
+    } else {
+        log::debug!(target: "agent_sync::wsl", "wsl -l -q took {took}ms");
+    }
     if !output.status.success() {
         return Ok(vec![]);
     }
@@ -350,18 +428,40 @@ fn wsl_exec(distro: &str, script: &str) -> AppResult<String> {
     let b64 = base64_encode(script.as_bytes());
     // printf avoids `echo` treating a leading `-` in base64 as flags.
     let wrapper = format!("printf '%s' '{b64}' | base64 -d | bash");
-    let output = Command::new("wsl")
-        .args(["-d", distro, "--", "bash", "-lc", &wrapper])
-        .output()
-        .map_err(|e| AppError::msg(format!("Failed to invoke WSL ({distro}): {e}")))?;
+    let started = std::time::Instant::now();
+    let mut command = Command::new("wsl");
+    command.args(["-d", distro, "--", "bash", "-lc", &wrapper]);
+    let output = run_captured(command, WSL_EXEC_TIMEOUT).map_err(|e| {
+        log::error!(target: "agent_sync::wsl", "cannot run wsl -d {distro}: {e}");
+        AppError::msg(format!("Failed to invoke WSL ({distro}): {e}"))
+    })?;
+    let took = started.elapsed().as_millis();
     let stdout = String::from_utf8_lossy(&output.stdout).to_string();
     let stderr = String::from_utf8_lossy(&output.stderr).to_string();
     if !output.status.success() {
+        log::warn!(
+            target: "agent_sync::wsl",
+            "wsl -d {distro} failed after {took}ms: {}",
+            first_line(&stderr).unwrap_or("no stderr")
+        );
         return Err(AppError::msg(format!(
             "WSL command failed in {distro}. Is the distro running? {stderr}{stdout}"
         )));
     }
+    // WSL cold start is the usual suspect behind a stalled page, so a slow but
+    // successful call still deserves a line users can point at.
+    if took >= 1000 {
+        log::warn!(target: "agent_sync::wsl", "wsl -d {distro} took {took}ms");
+    } else {
+        log::trace!(target: "agent_sync::wsl", "wsl -d {distro} took {took}ms");
+    }
     Ok(stdout)
+}
+
+/// First non-empty line: WSL stderr can be a full traceback and the log line
+/// only needs the gist (the command error keeps the whole text).
+fn first_line(text: &str) -> Option<&str> {
+    text.lines().map(str::trim).find(|line| !line.is_empty())
 }
 
 fn base64_encode(data: &[u8]) -> String {

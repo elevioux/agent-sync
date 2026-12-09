@@ -15,23 +15,45 @@ use std::path::{Path, PathBuf};
 use tauri::State;
 use uuid::Uuid;
 
-#[tauri::command(rename_all = "snake_case")]
+/// Cheap on purpose: it must never touch WSL. Probing `wsl.exe` here (as this
+/// command used to) put a cold WSL start on the main thread and froze the UI.
+#[tauri::command(rename_all = "snake_case", async)]
 pub fn get_platform() -> PlatformInfo {
     PlatformInfo {
         os: std::env::consts::OS.to_string(),
         is_windows: cfg!(windows),
-        wsl_available: runtime::wsl_available(),
     }
 }
 
-#[tauri::command(rename_all = "snake_case")]
+/// Async: enumerating distros spawns `wsl.exe`, which has been measured at
+/// 6s cold. Off the main thread the window stays clickable while it runs.
+#[tauri::command(rename_all = "snake_case", async)]
 pub fn list_wsl_distros() -> AppResult<Vec<String>> {
     runtime::list_wsl_distros()
 }
 
 #[tauri::command(rename_all = "snake_case")]
+pub fn get_log_dir(app: tauri::AppHandle) -> Option<String> {
+    crate::logging::dir(&app)
+}
+
+/// Timed log line for a command: fast calls stay at debug so the INFO trail only
+/// carries what a user would notice.
+fn log_took(command: &str, started: std::time::Instant, extra: &str) {
+    let ms = started.elapsed().as_millis();
+    if ms >= 500 {
+        log::warn!(target: "agent_sync::ipc", "{command} took {ms}ms{extra}");
+    } else {
+        log::debug!(target: "agent_sync::ipc", "{command} took {ms}ms{extra}");
+    }
+}
+
+#[tauri::command(rename_all = "snake_case")]
 pub fn get_state(store: State<'_, StateStore>) -> AppResult<AppState> {
-    store.get()
+    let started = std::time::Instant::now();
+    let state = store.get()?;
+    log_took("get_state", started, "");
+    Ok(state)
 }
 
 /// Add only the agents the user picked. Does not fill in the rest.
@@ -96,8 +118,11 @@ mod ensure_agents_tests {
 
 #[tauri::command(rename_all = "snake_case")]
 pub fn scan_assets(store: State<'_, StateStore>) -> AppResult<Vec<AssetInfo>> {
+    let started = std::time::Instant::now();
     let repo = store.repo_path()?;
-    scan::scan_repo(&repo)
+    let assets = scan::scan_repo(&repo)?;
+    log_took("scan_assets", started, &format!(" ({} assets)", assets.len()));
+    Ok(assets)
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -517,8 +542,9 @@ pub fn list_external_assets(
     target_id: String,
     agent_kind: Option<AgentKind>,
 ) -> AppResult<Vec<ExternalAsset>> {
+    let started = std::time::Instant::now();
     let state = store.get()?;
-    match scope.as_str() {
+    let result = match scope.as_str() {
         "agent" => {
             let agent = state
                 .agents
@@ -537,7 +563,14 @@ pub fn list_external_assets(
             discover::list_project_installed(&kind, &project.runtime, Path::new(&project.path))
         }
         _ => Err(AppError::msg("Invalid scope")),
-    }
+    };
+    let found = result.as_ref().map(|assets| assets.len()).unwrap_or(0);
+    log_took(
+        "list_external_assets",
+        started,
+        &format!(" ({scope}, {found} assets)"),
+    );
+    result
 }
 
 #[tauri::command(rename_all = "snake_case")]
